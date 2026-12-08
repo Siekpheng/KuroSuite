@@ -30,7 +30,7 @@ bar  x=26.9 y=82.0 w=21.2 h=5.4 value=cpu_temp min=25 max=95 color=#00FFFF back=
 
 # --- CARD 3: GPU (x=966..1422) ---
 text x=51.6 y=6.8 size=3.4 color=#00FFFF text="GPU"
-text x=72.8 y=7.3 anchor=tr size=2.2 color=#9ED8E6 text="RX 6700 XT"
+text x=72.8 y=7.3 anchor=tr size=2.2 color=#9ED8E6 text="RTX 4070"
 ring x=56.1 y=39.2 w=11.8 h=41.5 anchor=c value=gpu min=0 max=100 thick=16 color=#00FFFF back=#0E343E hot=85 hot_color=#FF4060
 text x=56.1 y=39.2 anchor=c size=5.2 color=#E6FFFF text="{gpu_temp}"
 

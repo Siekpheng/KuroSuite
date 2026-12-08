@@ -1364,7 +1364,8 @@ namespace LovingcoolLcd
         public float CpuTemp;
         public float CpuPower;
         public float CpuGhz;
-        public string GpuName = "RADEON RX 6700 XT";
+        public string GpuName = "GPU";
+        public string GpuShortName = "GPU";
         public float GpuLoad;
         public float WallpaperGpuLoad;
         public float EffectiveGpuLoad;
@@ -1418,6 +1419,7 @@ namespace LovingcoolLcd
             this.cfg.Save();
             if (File.Exists(cfg.ConfPath)) lastConfWrite = File.GetLastWriteTimeUtc(cfg.ConfPath);
             TrofeoConfSync.EnsureProfiles();
+            HardwareSensors.SyncLayoutGpuLabel(HardwareSensors.DetectGpuShortName());
             // Let unified KuroHUD own the tray icon & gaming/spectrum behavior cleanly
             TrofeoConfSync.SetActiveValue("gaming_screen", "false");
             TrofeoConfSync.SetActiveValue("start_in_tray", "false");
@@ -2032,6 +2034,7 @@ namespace LovingcoolLcd
                 CpuPower = s.CpuPower,
                 CpuGhz = s.CpuGhz,
                 GpuName = s.GpuName,
+                GpuShortName = s.GpuShortName,
                 GpuLoad = s.GpuLoad,
                 WallpaperGpuLoad = s.WallpaperGpuLoad,
                 EffectiveGpuLoad = s.EffectiveGameGpuLoad,
@@ -2686,7 +2689,8 @@ namespace LovingcoolLcd
     class HardwareSensors : IDisposable
     {
         public string CpuName = "AMD RYZEN 5 5600";
-        public string GpuName = "RADEON RX 6700 XT";
+        public string GpuName = "GPU";
+        public string GpuShortName = "GPU";
         public float CpuLoad;
         public float CpuTemp;
         public float CpuPower;
@@ -2718,6 +2722,124 @@ namespace LovingcoolLcd
         ulong prevIdle, prevKernel, prevUser;
         IntPtr adlCtx = IntPtr.Zero;
         int adlAdapter = -1;
+        bool nvmlInitialized;
+        IntPtr nvmlDevice = IntPtr.Zero;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct nvmlUtilization_t
+        {
+            public uint gpu;
+            public uint memory;
+        }
+
+        [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
+        static extern int nvmlInit_v2();
+        [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
+        static extern int nvmlShutdown();
+        [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
+        static extern int nvmlDeviceGetHandleByIndex_v2(uint index, out IntPtr device);
+        [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+        static extern int nvmlDeviceGetName(IntPtr device, StringBuilder name, uint length);
+        [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
+        static extern int nvmlDeviceGetTemperature(IntPtr device, uint sensorType, out uint temp);
+        [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
+        static extern int nvmlDeviceGetUtilizationRates(IntPtr device, out nvmlUtilization_t utilization);
+        [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
+        static extern int nvmlDeviceGetPowerUsage(IntPtr device, out uint powerMilliwatts);
+        [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
+        static extern int nvmlDeviceGetClockInfo(IntPtr device, uint clockType, out uint clockMHz);
+
+        public static string FormatGpuBadge(string fullName)
+        {
+            if (string.IsNullOrWhiteSpace(fullName)) return "GPU";
+            string s = fullName.Trim();
+            string[] prefixes = {
+                "NVIDIA GeForce ", "NVIDIA ", "AMD Radeon(TM) ", "AMD Radeon ",
+                "Radeon(TM) ", "Radeon ", "Intel(R) ", "Intel "
+            };
+            for (int i = 0; i < prefixes.Length; i++)
+            {
+                if (s.StartsWith(prefixes[i], StringComparison.OrdinalIgnoreCase))
+                {
+                    s = s.Substring(prefixes[i].Length).Trim();
+                    break;
+                }
+            }
+            s = Regex.Replace(s, @"\s+", " ").ToUpperInvariant();
+            return s.Length > 0 ? s : "GPU";
+        }
+
+        public static string DetectGpuNameFromRegistry()
+        {
+            try
+            {
+                using (var root = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"))
+                {
+                    if (root == null) return null;
+                    string fallback = null;
+                    foreach (string sub in root.GetSubKeyNames())
+                    {
+                        if (sub.Length != 4) continue;
+                        using (var k = root.OpenSubKey(sub))
+                        {
+                            if (k == null) continue;
+                            string desc = k.GetValue("DriverDesc") as string;
+                            if (string.IsNullOrWhiteSpace(desc)) continue;
+                            string low = desc.ToLowerInvariant();
+                            if (low.Contains("microsoft basic") || low.Contains("virtual") || low.Contains("parsec") || low.Contains("spacedesk"))
+                                continue;
+                            if (low.Contains("nvidia") || low.Contains("geforce") || low.Contains("radeon") || low.Contains("arc"))
+                                return desc.Trim();
+                            if (fallback == null) fallback = desc.Trim();
+                        }
+                    }
+                    return fallback;
+                }
+            }
+            catch { return null; }
+        }
+
+        public static string DetectGpuShortName()
+        {
+            string reg = DetectGpuNameFromRegistry();
+            return FormatGpuBadge(reg);
+        }
+
+        public static void SyncLayoutGpuLabel(string gpuShortName)
+        {
+            if (string.IsNullOrWhiteSpace(gpuShortName)) return;
+            try
+            {
+                string layoutPath = Path.Combine(AppPaths.TrofeoDir, "layouts", "lovingcool-cyan.layout");
+                if (!File.Exists(layoutPath)) return;
+                string[] lines = File.ReadAllLines(layoutPath, Encoding.UTF8);
+                bool inGpuCard = false;
+                bool changed = false;
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string t = lines[i].Trim();
+                    if (t.StartsWith("# --- CARD 3: GPU", StringComparison.OrdinalIgnoreCase))
+                    {
+                        inGpuCard = true;
+                        continue;
+                    }
+                    if (inGpuCard && t.StartsWith("# --- CARD", StringComparison.OrdinalIgnoreCase))
+                        break;
+                    if (inGpuCard && t.StartsWith("text x=72.8 y=7.3 ", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string updated = Regex.Replace(lines[i], @"text=""[^""]*""", "text=\"" + gpuShortName + "\"");
+                        if (updated != lines[i])
+                        {
+                            lines[i] = updated;
+                            changed = true;
+                        }
+                        break;
+                    }
+                }
+                if (changed) File.WriteAllLines(layoutPath, lines, new UTF8Encoding(false));
+            }
+            catch { }
+        }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
         struct MEMORYSTATUSEX
@@ -2920,6 +3042,34 @@ namespace LovingcoolLcd
             }
             catch { adlCtx = IntPtr.Zero; }
 
+            // Initialize NVIDIA NVML if no AMD ADL2 adapter is active
+            if (adlAdapter < 0)
+            {
+                try
+                {
+                    if (nvmlInit_v2() == 0)
+                    {
+                        nvmlInitialized = true;
+                        IntPtr dev;
+                        if (nvmlDeviceGetHandleByIndex_v2(0, out dev) == 0 && dev != IntPtr.Zero)
+                        {
+                            nvmlDevice = dev;
+                            var nb = new StringBuilder(128);
+                            if (nvmlDeviceGetName(nvmlDevice, nb, (uint)nb.Capacity) == 0 && nb.Length > 0)
+                                GpuName = nb.ToString().Trim();
+                        }
+                    }
+                }
+                catch { nvmlDevice = IntPtr.Zero; }
+            }
+
+            if (GpuName == "GPU")
+            {
+                string regGpu = DetectGpuNameFromRegistry();
+                if (!string.IsNullOrWhiteSpace(regGpu)) GpuName = regGpu;
+            }
+            GpuShortName = FormatGpuBadge(GpuName);
+
             // Initialize real CPU base clock + boost frequency PDH counter
             baseCpuMaxMhz = ReadPowerInfoMaxMhz();
             if (baseCpuMaxMhz > 0) CpuGhz = baseCpuMaxMhz / 1000f;
@@ -3121,6 +3271,22 @@ namespace LovingcoolLcd
                             adlFpsWindow.Clear();
                         }
                     }
+                }
+                catch { }
+            }
+            else if (nvmlDevice != IntPtr.Zero)
+            {
+                try
+                {
+                    uint temp;
+                    if (nvmlDeviceGetTemperature(nvmlDevice, 0, out temp) == 0) GpuTemp = temp;
+                    nvmlUtilization_t util;
+                    if (nvmlDeviceGetUtilizationRates(nvmlDevice, out util) == 0) GpuLoad = util.gpu;
+                    uint mw;
+                    if (nvmlDeviceGetPowerUsage(nvmlDevice, out mw) == 0) GpuPower = mw / 1000f;
+                    uint clk;
+                    if (nvmlDeviceGetClockInfo(nvmlDevice, 0, out clk) == 0) GpuClockMHz = clk;
+                    GpuHotspot = 0f;
                 }
                 catch { }
             }
@@ -3512,6 +3678,12 @@ namespace LovingcoolLcd
             {
                 try { ADL2_Main_Control_Destroy(adlCtx); } catch { }
                 adlCtx = IntPtr.Zero;
+            }
+            if (nvmlInitialized)
+            {
+                try { nvmlShutdown(); } catch { }
+                nvmlInitialized = false;
+                nvmlDevice = IntPtr.Zero;
             }
         }
     }
@@ -4517,9 +4689,14 @@ namespace LovingcoolLcd
             DrawSmoothText(g, cntFps > 0 ? maxFps.ToString(CultureInfo.InvariantCulture) : "--", statValFont, IceWhite, sx, 187f);
 
             // 3. Bottom Hardware Telemetry Rows (GPU, CPU, MEM)
+            string gpuDetail = sensors.GpuHotspot > 0
+                ? string.Format(CultureInfo.InvariantCulture, "{0:0}°C   HOT {1:0}°C   {2:0} W", sensors.GpuTemp, sensors.GpuHotspot, sensors.GpuPower)
+                : (sensors.GpuClockMHz > 0
+                    ? string.Format(CultureInfo.InvariantCulture, "{0:0}°C   {1:0} MHz   {2:0} W", sensors.GpuTemp, sensors.GpuClockMHz, sensors.GpuPower)
+                    : string.Format(CultureInfo.InvariantCulture, "{0:0}°C   {1:0} W", sensors.GpuTemp, sensors.GpuPower));
             DrawTelemetryRow(g, new Rectangle(16, 250, 448, 66),
                 "GPU", string.Format(CultureInfo.InvariantCulture, "{0:0}%", sensors.GpuLoad), sensors.GpuLoad,
-                string.Format(CultureInfo.InvariantCulture, "{0:0}°C   HOT {1:0}°C   {2:0} W", sensors.GpuTemp, sensors.GpuHotspot, sensors.GpuPower),
+                gpuDetail,
                 cyan, barTrack);
 
             string cpuDetails = sensors.CpuTemp > 0
@@ -4762,10 +4939,15 @@ namespace LovingcoolLcd
             DrawHardwareCard(g, cpuCard, "CPU", "5600",
                 sensors.CpuLoad, cpuCenter, cpuLine1, cpuLine2, cyan, ringTrack);
 
-            DrawHardwareCard(g, gpuCard, "GPU", "6700XT",
+            string gpuLine2 = sensors.GpuHotspot > 0
+                ? string.Format(CultureInfo.InvariantCulture, "HOT {0:0}°C", sensors.GpuHotspot)
+                : (sensors.GpuClockMHz > 0
+                    ? string.Format(CultureInfo.InvariantCulture, "{0:0} MHz", sensors.GpuClockMHz)
+                    : "---");
+            DrawHardwareCard(g, gpuCard, "GPU", sensors.GpuShortName,
                 sensors.GpuLoad, string.Format(CultureInfo.InvariantCulture, "{0:0}°C", sensors.GpuTemp),
                 string.Format(CultureInfo.InvariantCulture, "{0:0}%   {1:0} W", sensors.GpuLoad, sensors.GpuPower),
-                string.Format(CultureInfo.InvariantCulture, "HOT {0:0}°C", sensors.GpuHotspot),
+                gpuLine2,
                 cyan, ringTrack);
 
             Rectangle ramCard = new Rectangle(16, 318, 448, 60);
