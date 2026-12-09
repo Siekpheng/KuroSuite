@@ -7,7 +7,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $dir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$exe = Join-Path $dir 'trofeo_lcd.exe'
+$exe = Join-Path $dir 'KuroHUD.exe'
 
 function Test-IsAdmin {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -30,12 +30,14 @@ function Register-TrofeoTask {
     Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
     Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger `
         -Settings $settings -Principal $principal `
-        -Description 'Starts KuroHUD (trofeo_lcd.exe) elevated at logon.' | Out-Null
+        -Description 'Starts KuroHUD.exe elevated at logon.' | Out-Null
     Write-Host "  - Autostart task '$taskName' -> $TargetExe --hide-console (Elevated, at logon)" -ForegroundColor Green
 
     if ($CleanupLegacy) {
-        Get-Process -Name 'trofeo_lcd', 'trofeo_lcd_core', 'lovingcool_lcd' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Get-Process -Name 'KuroHUD', 'trofeo_lcd', 'trofeo_lcd_core', 'lovingcool_lcd' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         Start-Sleep -Milliseconds 500
+        $oldSelf = Join-Path $WorkDir 'trofeo_lcd.exe'
+        if (Test-Path -LiteralPath $oldSelf) { Remove-Item -Force -LiteralPath $oldSelf -ErrorAction SilentlyContinue }
         $roots = @((Join-Path $env:USERPROFILE 'Documents'), ([Environment]::GetFolderPath('MyDocuments'))) | Select-Object -Unique
         foreach ($r in $roots) {
             foreach ($old in @('ThermalRight Screen', 'Lovingcool Screen', 'KuroBeat', 'ytm-remote')) {

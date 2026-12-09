@@ -158,7 +158,7 @@ namespace LovingcoolLcd
                         "color = #000000\r\n" +
                         "layout = default\r\n" +
                         "hide = spectrum, clock, clock_date, cpu, gpu, mem, uptime, time, date, net, disk, volume, nowplaying, weather, ticker, dashboard\r\n");
-                    WriteIfMissing("force-dashboard.profile", "music_screen = false\r\ngaming_screen = false\r\n");
+                    WriteProfileExact("force-dashboard.profile", "music_screen = false\r\ngaming_screen = false\r\nlayout = lovingcool-cyan\r\nlayout_spectrum = false\r\n");
                     WriteIfMissing("force-music.profile", "music_screen = true\r\ngaming_screen = false\r\nlayout = music\r\nlayout_spectrum = true\r\n");
                     WriteProfileExact("force-gaming.profile", "gaming_screen = true\r\nmusic_screen = false\r\ngaming_gpu_percent = 1\r\ngaming_delay = 0\r\ngaming_hold = 60\r\n");
                     WriteProfileExact("unicode-music.profile", "music_screen = false\r\ngaming_screen = false\r\nlayout = unicode-music\r\nlayout_spectrum = true\r\n");
@@ -254,7 +254,7 @@ namespace LovingcoolLcd
             return false;
         }
 
-        static bool ContainsKhmer(string s)
+        public static bool ContainsKhmer(string s)
         {
             if (string.IsNullOrEmpty(s)) return false;
             for (int i = 0; i < s.Length; i++)
@@ -1125,8 +1125,35 @@ namespace LovingcoolLcd
                     catch { }
                     return 0;
                 }
+                bool isAdmin = false;
+                try
+                {
+                    var id = WindowsIdentity.GetCurrent();
+                    isAdmin = new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
+                }
+                catch { }
+                bool skipElevate = Array.Exists(args, a => string.Equals(a, "--no-elevate", StringComparison.OrdinalIgnoreCase));
+                if (!isAdmin && !skipElevate)
+                {
+                    if (mutex != null) { try { mutex.ReleaseMutex(); } catch { } mutex.Dispose(); mutex = null; }
+                    try
+                    {
+                        var psi = new ProcessStartInfo
+                        {
+                            FileName = Application.ExecutablePath,
+                            Arguments = string.Join(" ", Array.ConvertAll(args, a => a.IndexOf(' ') >= 0 ? "\"" + a + "\"" : a)),
+                            WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory,
+                            UseShellExecute = true,
+                            Verb = "runas"
+                        };
+                        Process.Start(psi);
+                        return 0;
+                    }
+                    catch { }
+                }
                 FreeConsole();
                 KillProcessByName("lovingcool_lcd");
+                KillProcessByName("trofeo_lcd");
                 KillProcessByName("trofeo_lcd_core");
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
@@ -1616,7 +1643,7 @@ namespace LovingcoolLcd
             else if (cfg.Mode == "music")
                 desired = "force-music";
             else
-                desired = "none";
+                desired = "force-dashboard";
 
             string cur = TrofeoConfSync.GetActiveProfile();
             if (!string.Equals(cur, desired, StringComparison.OrdinalIgnoreCase))
@@ -1842,19 +1869,27 @@ namespace LovingcoolLcd
                             if (!isOff)
                             {
                                 bool gpuAbove = sensors.EffectiveGameGpuLoad >= cfg.GamingGpuPercent;
-                                if (gpuAbove)
+                                if (sensors.IsGameProcessActive)
                                 {
-                                    if (gpuBusySince == DateTime.MinValue) gpuBusySince = now;
-                                    if ((now - gpuBusySince).TotalSeconds >= cfg.GamingDelaySec)
-                                        lastGamingActive = now;
+                                    lastGamingActive = now;
+                                    isGaming = cfg.GamingScreen;
                                 }
                                 else
                                 {
-                                    gpuBusySince = DateTime.MinValue;
-                                }
+                                    if (gpuAbove)
+                                    {
+                                        if (gpuBusySince == DateTime.MinValue) gpuBusySince = now;
+                                        if ((now - gpuBusySince).TotalSeconds >= cfg.GamingDelaySec)
+                                            lastGamingActive = now;
+                                    }
+                                    else
+                                    {
+                                        gpuBusySince = DateTime.MinValue;
+                                    }
 
-                                isGaming = cfg.GamingScreen && (lastGamingActive != DateTime.MinValue) &&
-                                           ((now - lastGamingActive).TotalSeconds <= cfg.GamingHoldSec);
+                                    isGaming = cfg.GamingScreen && (lastGamingActive != DateTime.MinValue) &&
+                                               ((now - lastGamingActive).TotalSeconds <= cfg.GamingHoldSec);
+                                }
                             }
                             else
                             {
@@ -1867,12 +1902,12 @@ namespace LovingcoolLcd
                             {
                                 audio.Update();
                                 if (audio.PeakLevel > 0.001f) lastAudioActive = now;
-                                isMusic = media.IsPlaying && (audio.PeakLevel > 0.001f || (now - lastAudioActive).TotalSeconds < 0.8);
+                                bool soundActive = audio.PeakLevel > 0.001f || (now - lastAudioActive).TotalSeconds < 0.8;
+                                isMusic = soundActive && (media.IsPlaying || !string.IsNullOrWhiteSpace(media.Title));
                             }
 
-                            // Keep Thermalright Gaming Mode + Unicode/Khmer Music overlay in 1:1 lockstep
-                            bool wantUnicodeMusic = !isOff && !isGaming && (cfg.Mode == "music" || (cfg.Mode == "auto" && isMusic)) &&
-                                                    TrofeoUnicodeMusicBridge.NeedsUnicodeFallback(media);
+                            // Keep Thermalright Gaming Mode + Music Card overlay in 1:1 lockstep (never bare spectrum-only screen)
+                            bool wantUnicodeMusic = !isOff && !isGaming && (cfg.Mode == "music" || (cfg.Mode == "auto" && isMusic));
                             if (wantUnicodeMusic)
                             {
                                 TrofeoUnicodeMusicBridge.EnsureRendered(media, cfg);
@@ -2707,6 +2742,7 @@ namespace LovingcoolLcd
 
         // Gaming telemetry
         public bool IsForegroundGame;
+        public bool IsGameProcessActive;
         public string GameTitle = "ACTIVE GAME";
         public DateTime GameStartTime = DateTime.UtcNow;
         public float GameFps;
@@ -2715,6 +2751,9 @@ namespace LovingcoolLcd
         public readonly List<float> GpuHistory = new List<float>();
 
         string lastGameProc = "";
+        int activeGamePid;
+        string activeGameTitle = "ACTIVE GAME";
+        DateTime lastGameScan = DateTime.MinValue;
         int baseCpuMaxMhz;
         IntPtr pdhCpuQuery = IntPtr.Zero;
         IntPtr pdhCpuPerfCounter = IntPtr.Zero;
@@ -2996,7 +3035,7 @@ namespace LovingcoolLcd
             "chrome", "brave", "msedge", "msedgewebview2", "firefox", "opera", "vivaldi",
             "spotify", "discord", "foobar2000", "musicbee", "vlc", "mpv", "potplayermini64",
             "steamwebhelper", "steam", "epicgameslauncher", "riotclientservices", "riotclientux",
-            "antigravity", "code", "devenv", "notepad", "lovingcool_lcd", "trofeo_lcd", "trofeo_lcd_core", "trofeo_config",
+            "antigravity", "code", "devenv", "notepad", "lovingcool_lcd", "trofeo_lcd", "kurohud", "trofeo_lcd_core", "trofeo_config",
             "lcdwall", "signalrgb", "signalrgblauncher", "fluentflyout", "twinkle tray",
             "radeonsoftware", "amdrsserv", "nvcontainer", "obs64", "obs32", "sharex", "phoneexperiencehost",
             "wallpaper64", "wallpaper32", "webwallpaper64", "webwallpaper32",
@@ -3007,7 +3046,8 @@ namespace LovingcoolLcd
         {
             "robloxplayerbeta", "valorant-win64-shipping", "valorant", "league of legends",
             "cs2", "dota2", "r5apex", "overwatch", "fortniteclient-win64-shipping", "genshinimpact",
-            "starrail", "zenlesszonezero", "wuthering waves", "eldenring", "cyberpunk2077",
+            "starrail", "zenlesszonezero", "wuthering waves", "wutheringwaves", "client-win64-shipping",
+            "eldenring", "cyberpunk2077",
             "baldur's gate 3", "bg3", "bg3_dx11", "helldivers2", "palworld-win64-shipping",
             "minecraft", "javaw", "gta5", "rdr2", "RocketLeague", "DeadByDaylight-Win64-Shipping",
             "pubg", "TslGame", "Warframe.x64", "PathOfExileSteam", "destiny2"
@@ -3331,6 +3371,28 @@ namespace LovingcoolLcd
         void DetectForegroundGame()
         {
             IsForegroundGame = false;
+            if (activeGamePid > 0)
+            {
+                try
+                {
+                    using (Process gp = Process.GetProcessById(activeGamePid))
+                    {
+                        if (!gp.HasExited)
+                        {
+                            IsGameProcessActive = true;
+                            IsForegroundGame = true;
+                            GameTitle = activeGameTitle;
+                            return;
+                        }
+                    }
+                }
+                catch { }
+                activeGamePid = 0;
+                activeGameTitle = "ACTIVE GAME";
+                IsGameProcessActive = false;
+                lastGameProc = "";
+            }
+
             try
             {
                 IntPtr hwnd = GetForegroundWindow();
@@ -3342,12 +3404,42 @@ namespace LovingcoolLcd
                     {
                         using (Process p = Process.GetProcessById((int)pid))
                         {
-                            CheckIfGameProcess(p, hwnd);
+                            if (CheckIfGameProcess(p, hwnd)) return;
                         }
                     }
                 }
             }
             catch { }
+
+            DateTime now = DateTime.UtcNow;
+            if ((now - lastGameScan).TotalSeconds >= 2.0)
+            {
+                lastGameScan = now;
+                try
+                {
+                    foreach (Process p in Process.GetProcesses())
+                    {
+                        try
+                        {
+                            string pn = p.ProcessName ?? "";
+                            if (KnownGameProcesses.Contains(pn))
+                            {
+                                string title = "";
+                                try { title = p.MainWindowTitle ?? ""; } catch { }
+                                SetGameInfo(pn, title);
+                                activeGamePid = p.Id;
+                                activeGameTitle = GameTitle;
+                                IsGameProcessActive = true;
+                                IsForegroundGame = true;
+                                break;
+                            }
+                        }
+                        catch { }
+                        finally { p.Dispose(); }
+                    }
+                }
+                catch { }
+            }
         }
 
         bool CheckIfGameProcess(Process p, IntPtr hwnd)
@@ -3372,6 +3464,8 @@ namespace LovingcoolLcd
                         low.Contains(@"\epic games\") ||
                         low.Contains(@"\xboxgames\") ||
                         low.Contains(@"\gog galaxy\games\") ||
+                        low.Contains(@"\wuthering waves\") ||
+                        low.Contains(@"\kuro games\") ||
                         low.Contains(@"\roblox\versions\"))
                     {
                         isGameFolder = true;
@@ -3395,6 +3489,12 @@ namespace LovingcoolLcd
             {
                 IsForegroundGame = isKnownGame || isGameFolder || isFullscreen3D;
                 SetGameInfo(procName, winTitle);
+                if (IsForegroundGame)
+                {
+                    activeGamePid = p.Id;
+                    activeGameTitle = GameTitle;
+                    IsGameProcessActive = true;
+                }
                 return true;
             }
             return false;
@@ -3404,6 +3504,7 @@ namespace LovingcoolLcd
         {
             string cleanTitle = !string.IsNullOrEmpty(winTitle) ? winTitle : procName;
             if (cleanTitle.Equals("RobloxPlayerBeta", StringComparison.OrdinalIgnoreCase)) cleanTitle = "ROBLOX";
+            else if (cleanTitle.Equals("Client-Win64-Shipping", StringComparison.OrdinalIgnoreCase)) cleanTitle = "WUTHERING WAVES";
             else if (cleanTitle.IndexOf("VALORANT", StringComparison.OrdinalIgnoreCase) >= 0) cleanTitle = "VALORANT";
             if (cleanTitle.Length > 24) cleanTitle = cleanTitle.Substring(0, 24).Trim();
             if (!string.IsNullOrEmpty(cleanTitle)) GameTitle = cleanTitle.ToUpperInvariant();
@@ -4443,6 +4544,24 @@ namespace LovingcoolLcd
         static string lastMarqueeTitle = "";
         static DateTime marqueeStart = DateTime.UtcNow;
 
+        static void DrawMusicTextLine(Graphics g, string text, float ptSize, FontStyle style, Color color, int x, int y, int maxWidth, bool isTitle)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            if (TrofeoUnicodeMusicBridge.HasNonLatinScript(text))
+            {
+                string family = TrofeoUnicodeMusicBridge.ContainsKhmer(text) ? "Khmer UI" : "Segoe UI";
+                using (var uf = new Font(family, ptSize * 1.15f, style, GraphicsUnit.Pixel))
+                {
+                    int h = (int)Math.Ceiling(ptSize * 1.75f);
+                    TextFormatFlags tff = TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+                    TextRenderer.DrawText(g, text, uf, new Rectangle(x, y, maxWidth, h), color, tff);
+                }
+                return;
+            }
+            string latFamily = (style == FontStyle.Bold || isTitle) ? "Bahnschrift SemiBold" : "Bahnschrift";
+            DrawSmoothMarquee(g, text, GetFont(latFamily, ptSize), color, x, y, maxWidth);
+        }
+
         static void DrawSmoothMarquee(Graphics g, string text, Font font, Color color, int x, int y, int maxWidth)
         {
             if (string.IsNullOrEmpty(text)) return;
@@ -4818,10 +4937,10 @@ namespace LovingcoolLcd
                 marqueeStart = DateTime.UtcNow;
             }
 
-            DrawSmoothMarquee(g, title, GetFont("Bahnschrift SemiBold", 26f), IceWhite, tx, 48, maxTw);
-            DrawSmoothMarquee(g, artist, GetFont("Bahnschrift SemiBold", 18f), cyan, tx, 86, maxTw);
+            DrawMusicTextLine(g, title, 26f, FontStyle.Bold, IceWhite, tx, 48, maxTw, true);
+            DrawMusicTextLine(g, artist, 18f, FontStyle.Bold, cyan, tx, 86, maxTw, false);
             if (!string.IsNullOrEmpty(album))
-                DrawSmoothMarquee(g, album, GetFont("Bahnschrift", 14f), IceDim, tx, 118, maxTw);
+                DrawMusicTextLine(g, album, 14f, FontStyle.Regular, IceDim, tx, 118, maxTw, false);
 
             // Playback progress bar & timestamps
             int barX = 16, barY = 178, barW = 448, barH = 6;

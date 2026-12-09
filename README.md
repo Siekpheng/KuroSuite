@@ -47,7 +47,7 @@ cd KuroSuite
 # One-step KuroBeat install (builds KuroBeat\KuroBeat.exe + creates Start Menu shortcut)
 powershell -ExecutionPolicy Bypass -File .\KuroBeat\install.ps1
 
-# One-step KuroHUD install (builds KuroHUD\trofeo_lcd.exe + Start Menu shortcut + TrofeoLCD startup task)
+# One-step KuroHUD install (builds KuroHUD\KuroHUD.exe + Start Menu shortcut + TrofeoLCD startup task)
 powershell -ExecutionPolicy Bypass -File .\KuroHUD\install.ps1
 
 # Or build binaries only without shortcuts/tasks:
