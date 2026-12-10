@@ -159,9 +159,9 @@ namespace LovingcoolLcd
                         "layout = default\r\n" +
                         "hide = spectrum, clock, clock_date, cpu, gpu, mem, uptime, time, date, net, disk, volume, nowplaying, weather, ticker, dashboard\r\n");
                     WriteProfileExact("force-dashboard.profile", "music_screen = false\r\ngaming_screen = false\r\nlayout = lovingcool-cyan\r\nlayout_spectrum = false\r\n");
-                    WriteIfMissing("force-music.profile", "music_screen = true\r\ngaming_screen = false\r\nlayout = music\r\nlayout_spectrum = true\r\n");
-                    WriteProfileExact("force-gaming.profile", "gaming_screen = true\r\nmusic_screen = false\r\ngaming_gpu_percent = 1\r\ngaming_delay = 0\r\ngaming_hold = 60\r\n");
-                    WriteProfileExact("unicode-music.profile", "music_screen = false\r\ngaming_screen = false\r\nlayout = unicode-music\r\nlayout_spectrum = true\r\nspectrum_height = 33\r\n");
+                    WriteProfileExact("force-music.profile", "music_screen = true\r\ngaming_screen = false\r\nlayout = lovingcool-cyan\r\nlayout_spectrum = false\r\n");
+                    WriteProfileExact("force-gaming.profile", "gaming_screen = true\r\nmusic_screen = false\r\nlayout_spectrum = false\r\ngaming_gpu_percent = 1\r\ngaming_delay = 0\r\ngaming_hold = 60\r\n");
+                    WriteProfileExact("unicode-music.profile", "music_screen = false\r\ngaming_screen = false\r\nlayout = unicode-music\r\nlayout_spectrum = false\r\n");
                 }
                 catch { }
             }
@@ -1432,6 +1432,7 @@ namespace LovingcoolLcd
         volatile bool physicalMonitorOff;
         volatile bool manualScreenOff;
         volatile bool autoGamingActive;
+        volatile bool autoMusicActive;
         volatile bool unicodeMusicActive;
         volatile bool stopping;
         volatile string statusText = "Starting...";
@@ -1645,7 +1646,7 @@ namespace LovingcoolLcd
                 desired = "force-gaming";
             else if (unicodeMusicActive && (cfg.Mode == "auto" || cfg.Mode == "music"))
                 desired = "unicode-music";
-            else if (cfg.Mode == "music")
+            else if (cfg.Mode == "music" || (cfg.Mode == "auto" && autoMusicActive))
                 desired = "force-music";
             else
                 desired = "force-dashboard";
@@ -1911,15 +1912,17 @@ namespace LovingcoolLcd
                                 isMusic = soundActive && (media.IsPlaying || !string.IsNullOrWhiteSpace(media.Title));
                             }
 
-                            // Keep Thermalright Gaming Mode + Music Card overlay in 1:1 lockstep (never bare spectrum-only screen)
-                            bool wantUnicodeMusic = !isOff && !isGaming && (cfg.Mode == "music" || (cfg.Mode == "auto" && isMusic));
+                            // Keep Thermalright Gaming Mode + Music Card in 1:1 lockstep (never bare spectrum-only screen)
+                            bool wantMusic = !isOff && !isGaming && (cfg.Mode == "music" || (cfg.Mode == "auto" && isMusic));
+                            bool wantUnicodeMusic = wantMusic && TrofeoUnicodeMusicBridge.NeedsUnicodeFallback(media);
                             if (wantUnicodeMusic)
                             {
                                 TrofeoUnicodeMusicBridge.EnsureRendered(media, cfg);
                             }
-                            if (isGaming != autoGamingActive || wantUnicodeMusic != unicodeMusicActive)
+                            if (isGaming != autoGamingActive || wantMusic != autoMusicActive || wantUnicodeMusic != unicodeMusicActive)
                             {
                                 autoGamingActive = isGaming;
+                                autoMusicActive = wantMusic;
                                 unicodeMusicActive = wantUnicodeMusic;
                                 UpdateSleepState();
                             }

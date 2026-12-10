@@ -34,8 +34,11 @@ function Register-TrofeoTask {
     Write-Host "  - Autostart task '$taskName' -> $TargetExe --hide-console (Elevated, at logon)" -ForegroundColor Green
 
     if ($CleanupLegacy) {
+        # Try graceful shutdown first so trofeo_lcd_core releases the Thermalright WinUSB handle cleanly
+        Get-Process -Name 'trofeo_lcd_core' -ErrorAction SilentlyContinue | ForEach-Object { try { $_.CloseMainWindow() | Out-Null } catch {} }
+        Start-Sleep -Milliseconds 900
         Get-Process -Name 'KuroHUD', 'trofeo_lcd', 'trofeo_lcd_core', 'lovingcool_lcd' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Milliseconds 500
+        Start-Sleep -Milliseconds 1200
         $oldSelf = Join-Path $WorkDir 'trofeo_lcd.exe'
         if (Test-Path -LiteralPath $oldSelf) { Remove-Item -Force -LiteralPath $oldSelf -ErrorAction SilentlyContinue }
         $roots = @((Join-Path $env:USERPROFILE 'Documents'), ([Environment]::GetFolderPath('MyDocuments'))) | Select-Object -Unique
