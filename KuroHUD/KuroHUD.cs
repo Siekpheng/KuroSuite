@@ -795,10 +795,10 @@ namespace LovingcoolLcd
                 lock (tail) msgTail = string.Join(" | ", tail.ToArray());
                 LastNote = "Retry #" + failCount + " (code " + exitCode + ")";
                 Log("trofeo_lcd_core exited code=" + exitCode + " after " + lived.ToString("0.0") + "s. Retry #" + failCount + ". " + msgTail);
-                if (!stopping && (msgTail.IndexOf("Operation timed out", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    (failCount >= 2 && msgTail.IndexOf("USB", StringComparison.OrdinalIgnoreCase) >= 0)))
+                if (!stopping && failCount >= 3 && (msgTail.IndexOf("Operation timed out", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    msgTail.IndexOf("USB", StringComparison.OrdinalIgnoreCase) >= 0))
                 {
-                    TryResetTrofeoUsbDevice();
+                    TryResetTrofeoUsbDevice(failCount);
                 }
                 restartSignal.WaitOne(delayMs);
             }
@@ -806,9 +806,9 @@ namespace LovingcoolLcd
 
         DateTime lastUsbResetUtc = DateTime.MinValue;
 
-        void TryResetTrofeoUsbDevice()
+        void TryResetTrofeoUsbDevice(int failCount)
         {
-            if ((DateTime.UtcNow - lastUsbResetUtc).TotalSeconds < 12.0) return;
+            if ((DateTime.UtcNow - lastUsbResetUtc).TotalSeconds < 120.0) return;
             lastUsbResetUtc = DateTime.UtcNow;
             bool cycled = false;
             try
@@ -819,6 +819,32 @@ namespace LovingcoolLcd
                     foreach (string sub in rk.GetSubKeyNames())
                     {
                         string instId = @"USB\VID_0416&PID_5408\" + sub;
+                        // Try clean pnputil driver-stack restart first before hub port power cycle
+                        if (failCount <= 4)
+                        {
+                            var psi = new ProcessStartInfo
+                            {
+                                FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "pnputil.exe"),
+                                Arguments = "/restart-device \"" + instId + "\"",
+                                UseShellExecute = false,
+                                CreateNoWindow = true,
+                                RedirectStandardOutput = true,
+                                RedirectStandardError = true
+                            };
+                            using (var p = Process.Start(psi))
+                            {
+                                if (p != null)
+                                {
+                                    p.WaitForExit(5000);
+                                    if (p.ExitCode == 0)
+                                    {
+                                        Log("Reset stalled Thermalright USB endpoint via pnputil (" + instId + ")");
+                                        cycled = true;
+                                    }
+                                }
+                            }
+                        }
+
                         int port = 0;
                         using (var subKey = rk.OpenSubKey(sub))
                         {
@@ -831,7 +857,7 @@ namespace LovingcoolLcd
                         }
 
                         uint devNode, parentNode;
-                        if (port > 0 && CM_Locate_DevNodeW(out devNode, instId, 0) == 0 && CM_Get_Parent(out parentNode, devNode, 0) == 0)
+                        if (!cycled && port > 0 && CM_Locate_DevNodeW(out devNode, instId, 0) == 0 && CM_Get_Parent(out parentNode, devNode, 0) == 0)
                         {
                             var sbParent = new StringBuilder(512);
                             if (CM_Get_Device_IDW(parentNode, sbParent, sbParent.Capacity, 0) == 0)
@@ -858,31 +884,9 @@ namespace LovingcoolLcd
                                 }
                             }
                         }
-
-                        if (!cycled)
-                        {
-                            var psi = new ProcessStartInfo
-                            {
-                                FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "pnputil.exe"),
-                                Arguments = "/restart-device \"" + instId + "\"",
-                                UseShellExecute = false,
-                                CreateNoWindow = true,
-                                RedirectStandardOutput = true,
-                                RedirectStandardError = true
-                            };
-                            using (var p = Process.Start(psi))
-                            {
-                                if (p != null)
-                                {
-                                    p.WaitForExit(5000);
-                                    if (p.ExitCode == 0)
-                                        Log("Reset stalled Thermalright USB endpoint via pnputil (" + instId + ")");
-                                }
-                            }
-                        }
                     }
                 }
-                Thread.Sleep(cycled ? 2200 : 1500);
+                Thread.Sleep(cycled ? 4000 : 2000);
             }
             catch (Exception ex) { Log("USB auto-reset error: " + ex.Message); }
         }
@@ -1451,6 +1455,7 @@ namespace LovingcoolLcd
             TrofeoConfSync.SetActiveValue("gaming_screen", "false");
             TrofeoConfSync.SetActiveValue("start_in_tray", "false");
             TrofeoConfSync.SetActiveValue("layout_spectrum", "false");
+            UpdateSleepState();
 
             bool createdEv;
             var evSec = new EventWaitHandleSecurity();
