@@ -4059,7 +4059,7 @@ namespace KuroHUD
                         using (var ms = new MemoryStream(bytes))
                         using (var raw = new Bitmap(ms))
                         {
-                            var newCover = new Bitmap(raw, new Size(180, 180));
+                            var newCover = CreateCroppedSquareCover(raw, 390);
                             var newBg = CreateBlurredCyanBackdrop(raw, 480, 480);
                             lock (CoverLock)
                             {
@@ -4077,6 +4077,22 @@ namespace KuroHUD
                 }
             }
             catch (Exception ex) { LastThumbError = ex.Message; }
+        }
+
+        static Bitmap CreateCroppedSquareCover(Bitmap src, int size)
+        {
+            var dst = new Bitmap(size, size, PixelFormat.Format24bppRgb);
+            using (var g = Graphics.FromImage(dst))
+            {
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.SmoothingMode = SmoothingMode.HighQuality;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                int side = Math.Min(src.Width, src.Height);
+                int sx = (src.Width - side) / 2;
+                int sy = (src.Height - side) / 2;
+                g.DrawImage(src, new Rectangle(0, 0, size, size), new Rectangle(sx, sy, side, side), GraphicsUnit.Pixel);
+            }
+            return dst;
         }
 
         static Bitmap CreateBlurredCyanBackdrop(Bitmap src, int w, int h)
@@ -5403,7 +5419,7 @@ namespace KuroHUD
                 {
                     if (media.CoverArt != null)
                     {
-                        g.DrawImage(media.CoverArt, artRect);
+                        DrawCoverFill(g, media.CoverArt, artRect);
                         drewCover = true;
                     }
                 }
