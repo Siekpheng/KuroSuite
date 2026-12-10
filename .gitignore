@@ -13,6 +13,7 @@ layouts/unicode-music.layout
 
 # Local user configs
 kurobeat.conf
+kurohud.conf
 lovingcool.conf
 trofeo.conf
 *.bak

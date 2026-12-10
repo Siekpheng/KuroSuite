@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -7,13 +8,16 @@ using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Globalization;
 using System.IO;
+using System.IO.MemoryMappedFiles;
 using System.IO.Ports;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 using Windows.Foundation;
@@ -22,224 +26,40 @@ using Windows.Storage.Streams;
 using Point = System.Drawing.Point;
 using Size = System.Drawing.Size;
 
-namespace LovingcoolLcd
+namespace KuroHUD
 {
     enum ScreenMode { Dashboard, Music, Gaming }
 
     static class AppPaths
     {
-        public static readonly string TrofeoDir = ResolveTrofeoDir();
-        public static readonly string LovingcoolDir = ResolveLovingcoolDir();
-        public static string TrofeoCoreExe { get { return Path.Combine(TrofeoDir, "trofeo_lcd_core.exe"); } }
-        public static string TrofeoConfigExe { get { return Path.Combine(TrofeoDir, "trofeo_config.exe"); } }
-        public static string TrofeoConf { get { return Path.Combine(TrofeoDir, "trofeo.conf"); } }
-        public static string ProfilesDir { get { return Path.Combine(TrofeoDir, "profiles"); } }
-        public static string ActiveProfileFile { get { return Path.Combine(ProfilesDir, "active"); } }
-        public static string LauncherLog { get { return Path.Combine(TrofeoDir, "launcher.log"); } }
-        public static string LovingcoolConf { get { return Path.Combine(LovingcoolDir, "lovingcool.conf"); } }
-        public static string LovingcoolStatus { get { return Path.Combine(LovingcoolDir, "lovingcool_status.txt"); } }
-        public static string AmdBinPath { get { return Path.Combine(LovingcoolDir, "AMDFamily17.bin"); } }
+        public static readonly string AppDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+        public static string ConfPath { get { return Path.Combine(AppDir, "kurohud.conf"); } }
+        public static string LegacyLovingcoolConf { get { return Path.Combine(AppDir, "lovingcool.conf"); } }
+        public static string StatusPath { get { return Path.Combine(AppDir, "kurohud_status.txt"); } }
+        public static string LogPath { get { return Path.Combine(AppDir, "kurohud.log"); } }
+        public static string AmdBinPath { get { return Path.Combine(AppDir, "AMDFamily17.bin"); } }
+    }
 
-        static string ResolveTrofeoDir()
-        {
-            string bd = AppDomain.CurrentDomain.BaseDirectory;
-            if (File.Exists(Path.Combine(bd, "trofeo_lcd_core.exe"))) return bd.TrimEnd('\\');
-            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "ThermalRight Screen");
-        }
+    static class KuroLog
+    {
+        static readonly object Sync = new object();
 
-        static string ResolveLovingcoolDir()
+        public static void Write(string msg)
         {
-            string bd = AppDomain.CurrentDomain.BaseDirectory;
-            if (File.Exists(Path.Combine(bd, "lovingcool.conf")) && File.Exists(Path.Combine(bd, "AMDFamily17.bin")))
-                return bd.TrimEnd('\\');
-            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Lovingcool Screen");
+            lock (Sync)
+            {
+                try
+                {
+                    File.AppendAllText(AppPaths.LogPath,
+                        "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] " + msg + Environment.NewLine);
+                }
+                catch { }
+            }
         }
     }
 
-    static class TrofeoConfSync
+    static class TextScriptHelper
     {
-        static readonly object SyncLock = new object();
-
-        public static string GetActiveValue(string key, string fallback)
-        {
-            lock (SyncLock)
-            {
-                try
-                {
-                    if (!File.Exists(AppPaths.TrofeoConf)) return fallback;
-                    var rx = new Regex(@"^\s*" + Regex.Escape(key) + @"\s*=\s*([^\r\n#]+)", RegexOptions.IgnoreCase);
-                    string found = fallback;
-                    foreach (string line in File.ReadAllLines(AppPaths.TrofeoConf, Encoding.UTF8))
-                    {
-                        var m = rx.Match(line);
-                        if (m.Success) found = m.Groups[1].Value.Trim();
-                    }
-                    return found;
-                }
-                catch { return fallback; }
-            }
-        }
-
-        public static void SetActiveValue(string key, string value)
-        {
-            lock (SyncLock)
-            {
-                try
-                {
-                    if (!File.Exists(AppPaths.TrofeoConf)) return;
-                    string text = File.ReadAllText(AppPaths.TrofeoConf, new UTF8Encoding(false));
-                    var rx = new Regex(@"(?m)^([ \t]*" + Regex.Escape(key) + @"[ \t]*=[ \t]*)([^\r\n#]*)([ \t]*#[^\r\n]*)?", RegexOptions.IgnoreCase);
-                    string updated;
-                    if (rx.IsMatch(text))
-                    {
-                        updated = rx.Replace(text, m =>
-                        {
-                            string comment = m.Groups[3].Success ? m.Groups[3].Value : "";
-                            return m.Groups[1].Value + value + (string.IsNullOrEmpty(comment) ? "" : " " + comment.TrimStart());
-                        });
-                    }
-                    else
-                    {
-                        string nl = text.Contains("\r\n") ? "\r\n" : "\n";
-                        updated = text.TrimEnd() + nl + key + " = " + value + nl;
-                    }
-                    File.WriteAllText(AppPaths.TrofeoConf, updated, new UTF8Encoding(false));
-                }
-                catch { }
-            }
-        }
-
-        public static List<string> GetAvailableLayouts()
-        {
-            var result = new List<string>();
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            string[] builtins = { "lovingcool-cyan", "orbit", "tiles", "deck", "cards", "console", "default" };
-            foreach (string b in builtins)
-            {
-                if (seen.Add(b)) result.Add(b);
-            }
-            try
-            {
-                string layoutsDir = Path.Combine(AppPaths.TrofeoDir, "layouts");
-                if (Directory.Exists(layoutsDir))
-                {
-                    foreach (string f in Directory.GetFiles(layoutsDir, "*.layout"))
-                    {
-                        string name = Path.GetFileNameWithoutExtension(f);
-                        if (string.IsNullOrEmpty(name) || name.Equals("unicode-music", StringComparison.OrdinalIgnoreCase)) continue;
-                        if (seen.Add(name)) result.Add(name);
-                    }
-                }
-            }
-            catch { }
-            return result;
-        }
-
-        public static void EnsureProfiles()
-        {
-            lock (SyncLock)
-            {
-                try
-                {
-                    Directory.CreateDirectory(AppPaths.ProfilesDir);
-                    WriteIfMissing("monitor-off.profile",
-                        "brightness = 0\r\n" +
-                        "background_effect = none\r\n" +
-                        "background_color = #000000\r\n" +
-                        "music_screen = false\r\n" +
-                        "gaming_screen = false\r\n" +
-                        "gaming_layout = classic\r\n" +
-                        "gaming_bg = color\r\n" +
-                        "gaming_bg_color = #000000\r\n" +
-                        "gaming_colors = #000000, #000000\r\n" +
-                        "gaming_text_color = #000000\r\n" +
-                        "text_color = #000000\r\n" +
-                        "clock_color = #000000\r\n" +
-                        "color = #000000\r\n" +
-                        "layout = default\r\n" +
-                        "hide = spectrum, clock, clock_date, cpu, gpu, mem, uptime, time, date, net, disk, volume, nowplaying, weather, ticker, dashboard\r\n");
-                    WriteProfileExact("force-dashboard.profile", "music_screen = false\r\ngaming_screen = false\r\nlayout = lovingcool-cyan\r\nlayout_spectrum = false\r\n");
-                    WriteProfileExact("force-music.profile", "music_screen = true\r\ngaming_screen = false\r\nlayout = lovingcool-cyan\r\nlayout_spectrum = false\r\n");
-                    WriteProfileExact("force-gaming.profile", "gaming_screen = true\r\nmusic_screen = false\r\nlayout_spectrum = false\r\ngaming_gpu_percent = 1\r\ngaming_delay = 0\r\ngaming_hold = 60\r\n");
-                    WriteProfileExact("unicode-music.profile", "music_screen = false\r\ngaming_screen = false\r\nlayout = unicode-music\r\nlayout_spectrum = false\r\n");
-                }
-                catch { }
-            }
-        }
-
-        static void WriteIfMissing(string fileName, string body)
-        {
-            string p = Path.Combine(AppPaths.ProfilesDir, fileName);
-            if (!File.Exists(p)) File.WriteAllText(p, body, Encoding.ASCII);
-        }
-
-        static void WriteProfileExact(string fileName, string body)
-        {
-            string p = Path.Combine(AppPaths.ProfilesDir, fileName);
-            if (File.Exists(p))
-            {
-                try
-                {
-                    if (File.ReadAllText(p, Encoding.ASCII) == body) return;
-                }
-                catch { }
-            }
-            File.WriteAllText(p, body, Encoding.ASCII);
-        }
-
-        public static string GetActiveProfile()
-        {
-            lock (SyncLock)
-            {
-                try
-                {
-                    if (!File.Exists(AppPaths.ActiveProfileFile)) return "none";
-                    string s = File.ReadAllText(AppPaths.ActiveProfileFile, Encoding.UTF8).Trim();
-                    return string.IsNullOrEmpty(s) ? "none" : s;
-                }
-                catch { return "none"; }
-            }
-        }
-
-        public static void SetActiveProfile(string profileName)
-        {
-            lock (SyncLock)
-            {
-                try
-                {
-                    EnsureProfiles();
-                    if (string.IsNullOrEmpty(profileName) || profileName.Equals("none", StringComparison.OrdinalIgnoreCase))
-                    {
-                        if (File.Exists(AppPaths.ActiveProfileFile)) File.Delete(AppPaths.ActiveProfileFile);
-                    }
-                    else
-                    {
-                        File.WriteAllText(AppPaths.ActiveProfileFile, profileName, Encoding.ASCII);
-                    }
-                }
-                catch { }
-            }
-        }
-
-        public static void ClearManagedProfiles()
-        {
-            string cur = GetActiveProfile();
-            if (cur == "monitor-off" || cur == "force-dashboard" || cur == "force-music" || cur == "force-gaming" || cur == "unicode-music")
-                SetActiveProfile(null);
-        }
-    }
-
-    static class TrofeoUnicodeMusicBridge
-    {
-        static string lastRenderKey = "";
-        static bool toggleSlot;
-
-        public static bool NeedsUnicodeFallback(MediaReader media)
-        {
-            if (media == null) return false;
-            return HasNonLatinScript(media.Title) || HasNonLatinScript(media.Artist) || HasNonLatinScript(media.Album);
-        }
-
         public static bool HasNonLatinScript(string s)
         {
             if (string.IsNullOrEmpty(s)) return false;
@@ -247,7 +67,7 @@ namespace LovingcoolLcd
             {
                 char ch = s[i];
                 if (ch <= 0x024F) continue;
-                if (ch >= 0x2000 && ch <= 0x206F) continue; // dashes, smart quotes, bullets
+                if (ch >= 0x2000 && ch <= 0x206F) continue;
                 if (ch == 0x2122 || ch == 0x00B7) continue;
                 return true;
             }
@@ -264,156 +84,2115 @@ namespace LovingcoolLcd
             }
             return false;
         }
+    }
 
-        public static void EnsureRendered(MediaReader media, Config cfg)
+    // =========================================================================
+    // LIVE LOCAL WEATHER FETCHER (wttr.in JSON, auto-retries if offline at boot)
+    // =========================================================================
+    sealed class WeatherFetcher
+    {
+        readonly object sync = new object();
+        DateTime lastAttemptUtc = DateTime.MinValue;
+        bool hasSuccess;
+        volatile bool fetching;
+        string lastCityQuery = "";
+
+        public string TempText = "--";
+        public string CityText = "LOCATING...";
+        public string ConditionText = "";
+
+        public void TriggerIfNeeded(string citySetting)
+        {
+            string query = string.IsNullOrWhiteSpace(citySetting) || citySetting.Equals("auto", StringComparison.OrdinalIgnoreCase)
+                ? "" : citySetting.Trim();
+            if (fetching) return;
+
+            DateTime now = DateTime.UtcNow;
+            bool cityChanged = !string.Equals(query, lastCityQuery, StringComparison.OrdinalIgnoreCase);
+            double intervalSec = hasSuccess ? 900.0 : 25.0;
+            if (!cityChanged && (now - lastAttemptUtc).TotalSeconds < intervalSec) return;
+
+            lastCityQuery = query;
+            lastAttemptUtc = now;
+            fetching = true;
+
+            var t = new Thread(() => FetchWorker(query)) { IsBackground = true, Name = "WeatherFetcher" };
+            t.Start();
+        }
+
+        public void FetchSyncOnce(string citySetting, int timeoutMs)
+        {
+            string query = string.IsNullOrWhiteSpace(citySetting) || citySetting.Equals("auto", StringComparison.OrdinalIgnoreCase)
+                ? "" : citySetting.Trim();
+            lastCityQuery = query;
+            lastAttemptUtc = DateTime.UtcNow;
+            FetchInternal(query, timeoutMs);
+        }
+
+        void FetchWorker(string query)
+        {
+            try { FetchInternal(query, 6000); }
+            finally { fetching = false; }
+        }
+
+        void FetchInternal(string query, int timeoutMs)
         {
             try
             {
-                string title = media.Title ?? "";
-                string artist = media.Artist ?? "";
-                string album = media.Album ?? "";
-                int posBucket = (int)(media.Position.TotalSeconds / 3.0);
-                int durSec = (int)media.Duration.TotalSeconds;
-                bool hasCover;
-                lock (media.CoverLock) hasCover = (media.CoverArt != null);
+                try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls; } catch { }
+                string url = string.IsNullOrEmpty(query)
+                    ? "https://wttr.in/?format=j1"
+                    : "https://wttr.in/" + Uri.EscapeDataString(query) + "?format=j1";
 
-                string key = string.Format("{0}|{1}|{2}|{3}|{4}|{5}|{6}",
-                    title, artist, album, media.IsPlaying ? 1 : 0, posBucket, durSec, hasCover ? 1 : 0);
-                if (key == lastRenderKey) return;
-                lastRenderKey = key;
-
-                string layoutsDir = Path.Combine(AppPaths.TrofeoDir, "layouts");
-                Directory.CreateDirectory(layoutsDir);
-                toggleSlot = !toggleSlot;
-                string imgName = toggleSlot ? "unicode_music_a.png" : "unicode_music_b.png";
-                string imgPath = Path.Combine(layoutsDir, imgName);
-                string layoutPath = Path.Combine(layoutsDir, "unicode-music.layout");
-
-                Color cyan = cfg != null ? cfg.ThemeColor : Color.FromArgb(0, 255, 255);
-                Color ice = Color.FromArgb(230, 255, 255);
-                Color dim = Color.FromArgb(158, 216, 230);
-
-                // Opaque 24bpp bitmap so Win32 TextRenderer (Uniscribe complex-script shaping) renders cleanly
-                using (var bmp = new Bitmap(1920, 462, PixelFormat.Format24bppRgb))
-                using (var g = Graphics.FromImage(bmp))
+                var req = (HttpWebRequest)WebRequest.Create(url);
+                req.Timeout = timeoutMs;
+                req.ReadWriteTimeout = timeoutMs;
+                req.UserAgent = "KuroHUD/2.0";
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
                 {
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g.Clear(Color.FromArgb(4, 12, 18));
+                    string json = sr.ReadToEnd();
+                    var js = new JavaScriptSerializer();
+                    var root = js.DeserializeObject(json) as Dictionary<string, object>;
+                    if (root == null) return;
 
-                    // Soft dark blurred cover backdrop
-                    lock (media.CoverLock)
+                    string tempC = null;
+                    string desc = "";
+                    string area = query;
+
+                    object ccObj;
+                    if (root.TryGetValue("current_condition", out ccObj))
                     {
-                        if (media.BlurredBg != null)
+                        var ccArr = ccObj as object[];
+                        if (ccArr != null && ccArr.Length > 0)
                         {
-                            g.DrawImage(media.BlurredBg, new Rectangle(0, 0, 1920, 462));
-                            using (var ov = new SolidBrush(Color.FromArgb(195, 3, 10, 16)))
-                                g.FillRectangle(ov, 0, 0, 1920, 462);
-                        }
-                    }
-
-                    // Outer subtle cyan frame
-                    using (var framePen = new Pen(Color.FromArgb(90, cyan), 2f))
-                        g.DrawRectangle(framePen, 10, 10, 1899, 441);
-
-                    // Left Album Cover with 5px #00FFFF rounded border (matching Trofeo Music mode)
-                    var artRect = new Rectangle(46, 51, 360, 360);
-                    using (var clip = MakeRoundedRect(artRect, 14))
-                    {
-                        var oldClip = g.Clip;
-                        g.SetClip(clip);
-                        lock (media.CoverLock)
-                        {
-                            if (media.CoverArt != null)
-                                g.DrawImage(media.CoverArt, artRect);
-                            else
+                            var cc = ccArr[0] as Dictionary<string, object>;
+                            if (cc != null)
                             {
-                                using (var br = new SolidBrush(Color.FromArgb(10, 28, 38)))
-                                    g.FillRectangle(br, artRect);
+                                object tObj;
+                                if (cc.TryGetValue("temp_C", out tObj) && tObj != null)
+                                    tempC = tObj.ToString().Trim();
+                                object wdObj;
+                                if (cc.TryGetValue("weatherDesc", out wdObj))
+                                {
+                                    var wdArr = wdObj as object[];
+                                    if (wdArr != null && wdArr.Length > 0)
+                                    {
+                                        var wd0 = wdArr[0] as Dictionary<string, object>;
+                                        object vObj;
+                                        if (wd0 != null && wd0.TryGetValue("value", out vObj) && vObj != null)
+                                            desc = vObj.ToString().Trim();
+                                    }
+                                }
                             }
                         }
-                        g.Clip = oldClip;
-                        using (var borderPen = new Pen(cyan, 5f))
-                            g.DrawPath(borderPen, clip);
                     }
 
-                    // Right Track Info using Win32 Uniscribe (TextRenderer) for full Khmer / Unicode shaping
-                    int tx = 446;
-                    int tw = 1420;
-                    string primaryFont = (ContainsKhmer(title) || ContainsKhmer(artist) || ContainsKhmer(album))
-                        ? "Khmer UI" : "Segoe UI";
-                    TextFormatFlags tff = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
-
-                    using (var fTag = new Font("Segoe UI", 18f, FontStyle.Bold, GraphicsUnit.Pixel))
-                    using (var fTitle = new Font(primaryFont, 50f, FontStyle.Bold, GraphicsUnit.Pixel))
-                    using (var fArtist = new Font(primaryFont, 30f, FontStyle.Regular, GraphicsUnit.Pixel))
-                    using (var fAlbum = new Font(primaryFont, 21f, FontStyle.Regular, GraphicsUnit.Pixel))
+                    object naObj;
+                    if (string.IsNullOrEmpty(area) && root.TryGetValue("nearest_area", out naObj))
                     {
-                        TextRenderer.DrawText(g, media.IsPlaying ? "NOW PLAYING" : "PAUSED", fTag, new Rectangle(tx, 46, tw, 28), cyan, tff);
-                        TextRenderer.DrawText(g, string.IsNullOrEmpty(title) ? "NOW PLAYING" : title, fTitle, new Rectangle(tx, 78, tw, 84), ice, tff);
-                        TextRenderer.DrawText(g, artist, fArtist, new Rectangle(tx, 162, tw, 52), cyan, tff);
-                        if (!string.IsNullOrEmpty(album) && !string.Equals(album, title, StringComparison.OrdinalIgnoreCase))
-                            TextRenderer.DrawText(g, album, fAlbum, new Rectangle(tx, 216, tw, 36), dim, tff);
-                    }
-
-                    // Cyan Progress Bar + Timestamps (leaving bottom 155px open for trofeo_lcd_core's 25 FPS Cava spectrum)
-                    int barY = 272;
-                    int barH = 8;
-                    double frac = media.Duration.TotalSeconds > 1.0
-                        ? Math.Max(0.0, Math.Min(1.0, media.Position.TotalSeconds / media.Duration.TotalSeconds))
-                        : 0.0;
-                    using (var trackBr = new SolidBrush(Color.FromArgb(45, cyan)))
-                    using (var fillBr = new SolidBrush(cyan))
-                    using (var knobBr = new SolidBrush(ice))
-                    using (var fTime = new Font("Consolas", 18f, FontStyle.Bold, GraphicsUnit.Pixel))
-                    {
-                        g.FillRectangle(trackBr, tx, barY, tw, barH);
-                        int fw = (int)(tw * frac);
-                        if (fw > 0)
+                        var naArr = naObj as object[];
+                        if (naArr != null && naArr.Length > 0)
                         {
-                            g.FillRectangle(fillBr, tx, barY, fw, barH);
-                            g.FillEllipse(knobBr, tx + fw - 7, barY - 4, 15, 15);
-                        }
-                        if (media.Duration.TotalSeconds > 1.0)
-                        {
-                            TextRenderer.DrawText(g, FormatMmSs(media.Position), fTime, new Rectangle(tx, barY + 14, 180, 26), ice,
-                                TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-                            TextRenderer.DrawText(g, FormatMmSs(media.Duration), fTime, new Rectangle(tx + tw - 180, barY + 14, 180, 26), ice,
-                                TextFormatFlags.Right | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                            var na = naArr[0] as Dictionary<string, object>;
+                            object anObj;
+                            if (na != null && na.TryGetValue("areaName", out anObj))
+                            {
+                                var anArr = anObj as object[];
+                                if (anArr != null && anArr.Length > 0)
+                                {
+                                    var an0 = anArr[0] as Dictionary<string, object>;
+                                    object vObj;
+                                    if (an0 != null && an0.TryGetValue("value", out vObj) && vObj != null)
+                                        area = vObj.ToString().Trim();
+                                }
+                            }
                         }
                     }
 
-                    bmp.Save(imgPath, ImageFormat.Png);
+                    if (!string.IsNullOrEmpty(tempC))
+                    {
+                        lock (sync)
+                        {
+                            TempText = tempC + "\u00b0C";
+                            CityText = string.IsNullOrEmpty(area) ? "LOCAL" : area.ToUpperInvariant();
+                            ConditionText = desc;
+                            hasSuccess = true;
+                        }
+                    }
                 }
-
-                string layoutBody =
-                    "# Auto-generated Unicode/Khmer Music Layout (1920x462)\r\n" +
-                    "image x=0 y=0 w=100 h=100 file=\"layouts/" + imgName + "\"\r\n" +
-                    "text x=98 y=94 anchor=br size=2.1 color=#9ED8E6 text=\"CPU {cpu} {cpu_temp}   GPU {gpu} {gpu_temp}   RAM {ram}\"\r\n";
-                File.WriteAllText(layoutPath, layoutBody, Encoding.ASCII);
             }
             catch { }
         }
 
-        static string FormatMmSs(TimeSpan t)
+        public void GetSnapshot(out string temp, out string city, out string cond)
         {
-            if (t.TotalHours >= 1.0)
-                return string.Format("{0}:{1:00}:{2:00}", (int)t.TotalHours, t.Minutes, t.Seconds);
-            return string.Format("{0}:{1:00}", (int)t.TotalMinutes, t.Seconds);
-        }
-
-        static GraphicsPath MakeRoundedRect(Rectangle r, int radius)
-        {
-            int d = radius * 2;
-            var gp = new GraphicsPath();
-            gp.AddArc(r.X, r.Y, d, d, 180, 90);
-            gp.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-            gp.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-            gp.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-            gp.CloseFigure();
-            return gp;
+            lock (sync)
+            {
+                temp = TempText;
+                city = CityText;
+                cond = ConditionText;
+            }
         }
     }
+
+    // =========================================================================
+    // NATIVE THERMALRIGHT TROFEO WINUSB DRIVER (0416:5408 / 0416:5409 LY Bulk)
+    // =========================================================================
+    sealed class TrofeoWinUsbDriver : IDisposable
+    {
+        static readonly Guid GuidTrofeoWinUsb = new Guid("3876E417-E089-4BCC-BBF8-47ABA55E46FB");
+        static readonly Guid GuidUsbDevice = new Guid("A5DCBF10-6530-11D2-901F-00C04FB951ED");
+
+        const uint DIGCF_PRESENT = 0x02;
+        const uint DIGCF_DEVICEINTERFACE = 0x10;
+        const uint GENERIC_READ = 0x80000000u;
+        const uint GENERIC_WRITE = 0x40000000u;
+        const uint FILE_SHARE_READ = 0x01u;
+        const uint FILE_SHARE_WRITE = 0x02u;
+        const uint OPEN_EXISTING = 3u;
+        const uint FILE_FLAG_OVERLAPPED = 0x40000000u;
+        const uint PIPE_TRANSFER_TIMEOUT = 0x03u;
+        const uint RAW_IO = 0x07u;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct SP_DEVICE_INTERFACE_DATA
+        {
+            public int cbSize;
+            public Guid InterfaceClassGuid;
+            public int Flags;
+            public IntPtr Reserved;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct USB_INTERFACE_DESCRIPTOR
+        {
+            public byte bLength;
+            public byte bDescriptorType;
+            public byte bInterfaceNumber;
+            public byte bAlternateSetting;
+            public byte bNumEndpoints;
+            public byte bInterfaceClass;
+            public byte bInterfaceSubClass;
+            public byte bInterfaceProtocol;
+            public byte iInterface;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct WINUSB_PIPE_INFORMATION
+        {
+            public int PipeType;
+            public byte PipeId;
+            public ushort MaximumPacketSize;
+            public byte Interval;
+        }
+
+        [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern IntPtr SetupDiGetClassDevsW(ref Guid classGuid, IntPtr enumerator, IntPtr hwndParent, uint flags);
+        [DllImport("setupapi.dll", SetLastError = true)]
+        static extern bool SetupDiEnumDeviceInterfaces(IntPtr deviceInfoSet, IntPtr deviceInfoData, ref Guid interfaceClassGuid, uint memberIndex, ref SP_DEVICE_INTERFACE_DATA deviceInterfaceData);
+        [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern bool SetupDiGetDeviceInterfaceDetailW(IntPtr deviceInfoSet, ref SP_DEVICE_INTERFACE_DATA deviceInterfaceData, IntPtr deviceInterfaceDetailData, uint deviceInterfaceDetailDataSize, out uint requiredSize, IntPtr deviceInfoData);
+        [DllImport("setupapi.dll", SetLastError = true)]
+        static extern bool SetupDiDestroyDeviceInfoList(IntPtr deviceInfoSet);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern IntPtr CreateFileW(string fileName, uint desiredAccess, uint shareMode, IntPtr securityAttributes, uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool CloseHandle(IntPtr hObject);
+
+        [DllImport("winusb.dll", SetLastError = true)]
+        static extern bool WinUsb_Initialize(IntPtr deviceHandle, out IntPtr interfaceHandle);
+        [DllImport("winusb.dll", SetLastError = true)]
+        static extern bool WinUsb_Free(IntPtr interfaceHandle);
+        [DllImport("winusb.dll", SetLastError = true)]
+        static extern bool WinUsb_QueryInterfaceSettings(IntPtr interfaceHandle, byte alternateInterfaceNumber, out USB_INTERFACE_DESCRIPTOR usbAltInterfaceDescriptor);
+        [DllImport("winusb.dll", SetLastError = true)]
+        static extern bool WinUsb_QueryPipe(IntPtr interfaceHandle, byte alternateInterfaceNumber, byte pipeIndex, out WINUSB_PIPE_INFORMATION pipeInformation);
+        [DllImport("winusb.dll", SetLastError = true)]
+        static extern bool WinUsb_SetPipePolicy(IntPtr interfaceHandle, byte pipeId, uint policyType, uint valueLength, ref uint value);
+        [DllImport("winusb.dll", SetLastError = true)]
+        static extern bool WinUsb_WritePipe(IntPtr interfaceHandle, byte pipeId, byte[] buffer, uint bufferLength, out uint lengthTransferred, IntPtr overlapped);
+        [DllImport("winusb.dll", SetLastError = true)]
+        static extern bool WinUsb_ReadPipe(IntPtr interfaceHandle, byte pipeId, byte[] buffer, uint bufferLength, out uint lengthTransferred, IntPtr overlapped);
+        [DllImport("winusb.dll", SetLastError = true)]
+        static extern bool WinUsb_ResetPipe(IntPtr interfaceHandle, byte pipeId);
+
+        static ImageCodecInfo jpegCodec;
+        IntPtr fileHandle = IntPtr.Zero;
+        IntPtr winUsbHandle = IntPtr.Zero;
+        byte outPipe;
+        byte inPipe;
+        bool isLy1;
+
+        public int Width { get; private set; }
+        public int Height { get; private set; }
+        public int Pm { get; private set; }
+        public int Sub { get; private set; }
+        public string DevicePath { get; private set; }
+        public string LastError { get; private set; }
+        public bool IsConnected { get { return winUsbHandle != IntPtr.Zero && fileHandle != IntPtr.Zero; } }
+
+        public TrofeoWinUsbDriver()
+        {
+            Width = 1920;
+            Height = 462;
+        }
+
+        public static string FindDevicePath()
+        {
+            string p = FindByGuid(GuidTrofeoWinUsb);
+            if (!string.IsNullOrEmpty(p)) return p;
+            return FindByGuid(GuidUsbDevice);
+        }
+
+        static string FindByGuid(Guid guid)
+        {
+            IntPtr hSet = SetupDiGetClassDevsW(ref guid, IntPtr.Zero, IntPtr.Zero, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+            if (hSet == IntPtr.Zero || hSet == new IntPtr(-1)) return null;
+            try
+            {
+                for (uint idx = 0; idx < 64; idx++)
+                {
+                    var ifData = new SP_DEVICE_INTERFACE_DATA { cbSize = Marshal.SizeOf(typeof(SP_DEVICE_INTERFACE_DATA)) };
+                    if (!SetupDiEnumDeviceInterfaces(hSet, IntPtr.Zero, ref guid, idx, ref ifData))
+                        break;
+
+                    uint reqSize = 0;
+                    SetupDiGetDeviceInterfaceDetailW(hSet, ref ifData, IntPtr.Zero, 0, out reqSize, IntPtr.Zero);
+                    if (reqSize < 8 || reqSize > 4096) continue;
+
+                    IntPtr detailBuf = Marshal.AllocHGlobal((int)reqSize);
+                    try
+                    {
+                        Marshal.WriteInt32(detailBuf, 0, IntPtr.Size == 8 ? 8 : 6);
+                        uint outSize;
+                        if (SetupDiGetDeviceInterfaceDetailW(hSet, ref ifData, detailBuf, reqSize, out outSize, IntPtr.Zero))
+                        {
+                            string path = Marshal.PtrToStringUni(new IntPtr(detailBuf.ToInt64() + 4));
+                            if (!string.IsNullOrEmpty(path))
+                            {
+                                string low = path.ToLowerInvariant();
+                                if (low.Contains("vid_0416&pid_5408") || low.Contains("vid_0416&pid_5409"))
+                                    return path;
+                            }
+                        }
+                    }
+                    finally { Marshal.FreeHGlobal(detailBuf); }
+                }
+            }
+            finally { SetupDiDestroyDeviceInfoList(hSet); }
+            return null;
+        }
+
+        public bool Connect()
+        {
+            Disconnect();
+            string path = FindDevicePath();
+            if (string.IsNullOrEmpty(path))
+            {
+                LastError = "Thermalright Trofeo USB not found";
+                return false;
+            }
+            DevicePath = path;
+            isLy1 = path.ToLowerInvariant().Contains("pid_5409");
+
+            IntPtr hFile = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, IntPtr.Zero);
+            if (hFile == IntPtr.Zero || hFile == new IntPtr(-1))
+            {
+                LastError = "WinUSB CreateFile err=" + Marshal.GetLastWin32Error();
+                return false;
+            }
+
+            IntPtr hWin;
+            if (!WinUsb_Initialize(hFile, out hWin))
+            {
+                int err = Marshal.GetLastWin32Error();
+                CloseHandle(hFile);
+                LastError = "WinUsb_Initialize err=" + err;
+                return false;
+            }
+
+            fileHandle = hFile;
+            winUsbHandle = hWin;
+
+            USB_INTERFACE_DESCRIPTOR desc;
+            if (!WinUsb_QueryInterfaceSettings(winUsbHandle, 0, out desc))
+            {
+                LastError = "WinUsb_QueryInterfaceSettings failed";
+                Disconnect();
+                return false;
+            }
+
+            outPipe = 0;
+            inPipe = 0;
+            for (byte i = 0; i < desc.bNumEndpoints; i++)
+            {
+                WINUSB_PIPE_INFORMATION pi;
+                if (WinUsb_QueryPipe(winUsbHandle, 0, i, out pi))
+                {
+                    if (pi.PipeType == 2) // UsbdPipeTypeBulk
+                    {
+                        if ((pi.PipeId & 0x80) != 0) inPipe = pi.PipeId;
+                        else outPipe = pi.PipeId;
+                    }
+                }
+            }
+
+            if (outPipe == 0 || inPipe == 0)
+            {
+                LastError = string.Format("Bulk pipes missing (out=0x{0:X2}, in=0x{1:X2})", outPipe, inPipe);
+                Disconnect();
+                return false;
+            }
+
+            uint outTimeout = 2500;
+            uint inTimeout = 1000;
+            WinUsb_SetPipePolicy(winUsbHandle, outPipe, PIPE_TRANSFER_TIMEOUT, 4, ref outTimeout);
+            WinUsb_SetPipePolicy(winUsbHandle, inPipe, PIPE_TRANSFER_TIMEOUT, 4, ref inTimeout);
+
+            // LY Handshake: 2048-byte write -> 512-byte read
+            byte[] hs = new byte[2048];
+            hs[0] = 0x02;
+            hs[1] = 0xFF;
+            hs[8] = 0x01;
+            uint written;
+            if (!WinUsb_WritePipe(winUsbHandle, outPipe, hs, (uint)hs.Length, out written, IntPtr.Zero) || written != hs.Length)
+            {
+                LastError = "Handshake write err=" + Marshal.GetLastWin32Error();
+                Disconnect();
+                return false;
+            }
+
+            byte[] resp = new byte[512];
+            uint got;
+            if (!WinUsb_ReadPipe(winUsbHandle, inPipe, resp, (uint)resp.Length, out got, IntPtr.Zero) || got < 37)
+            {
+                LastError = "Handshake read err=" + Marshal.GetLastWin32Error() + " got=" + got;
+                Disconnect();
+                return false;
+            }
+
+            if (resp[0] != 0x03 || resp[1] != 0xFF || resp[8] != 0x01)
+            {
+                LastError = string.Format("Handshake invalid reply [{0:X2} {1:X2} .. {2:X2}]", resp[0], resp[1], resp[8]);
+                Disconnect();
+                return false;
+            }
+
+            if (!isLy1)
+            {
+                int raw = resp[20] <= 3 ? 1 : resp[20];
+                Pm = 64 + raw;
+                Sub = resp[22] + 1;
+            }
+            else
+            {
+                Pm = 49 + resp[20];
+                Sub = resp[22];
+            }
+
+            Width = 1920;
+            Height = (Pm == 69) ? 440 : 462;
+            LastError = null;
+            KuroLog.Write(string.Format("Native Trofeo WinUSB connected: PM={0} SUB={1} ({2}x{3}, out=0x{4:X2}, in=0x{5:X2})",
+                Pm, Sub, Width, Height, outPipe, inPipe));
+            return true;
+        }
+
+        public bool SendFrame(Bitmap frame, int rotateDeg)
+        {
+            if (!IsConnected || frame == null) return false;
+            byte[] jpeg = EncodeJpeg(frame, rotateDeg);
+            if (jpeg == null || jpeg.Length == 0) return false;
+
+            int totalSize = jpeg.Length;
+            int numChunks = totalSize / 496 + 1;
+            int lastDataLen = totalSize % 496;
+            int paddedChunks = numChunks;
+            if (!isLy1)
+            {
+                int rem4 = paddedChunks % 4;
+                if (rem4 != 0) paddedChunks += (4 - rem4);
+            }
+
+            byte[] wire = new byte[paddedChunks * 512];
+            byte cmd = isLy1 ? (byte)0x02 : (byte)0x01;
+            for (int i = 0; i < numChunks; i++)
+            {
+                int off = i * 512;
+                int dataLen = (i == numChunks - 1) ? lastDataLen : 496;
+                wire[off + 0] = 0x01;
+                wire[off + 1] = 0xFF;
+                wire[off + 2] = (byte)(totalSize & 0xFF);
+                wire[off + 3] = (byte)((totalSize >> 8) & 0xFF);
+                wire[off + 4] = (byte)((totalSize >> 16) & 0xFF);
+                wire[off + 5] = (byte)((totalSize >> 24) & 0xFF);
+                wire[off + 6] = (byte)(dataLen & 0xFF);
+                wire[off + 7] = (byte)((dataLen >> 8) & 0xFF);
+                wire[off + 8] = cmd;
+                wire[off + 9] = (byte)(numChunks & 0xFF);
+                wire[off + 10] = (byte)((numChunks >> 8) & 0xFF);
+                wire[off + 11] = (byte)(i & 0xFF);
+                wire[off + 12] = (byte)((i >> 8) & 0xFF);
+                if (dataLen > 0)
+                    System.Buffer.BlockCopy(jpeg, i * 496, wire, off + 16, dataLen);
+            }
+
+            byte[] block4096 = new byte[4096];
+            byte[] block2048 = new byte[2048];
+            int pos = 0;
+            while (pos < wire.Length)
+            {
+                int rem = wire.Length - pos;
+                int writeSize = rem >= 4096 ? 4096 : (!isLy1 ? Math.Min(2048, rem) : rem);
+                byte[] slice;
+                if (writeSize == 4096)
+                {
+                    System.Buffer.BlockCopy(wire, pos, block4096, 0, 4096);
+                    slice = block4096;
+                }
+                else if (writeSize == 2048)
+                {
+                    System.Buffer.BlockCopy(wire, pos, block2048, 0, 2048);
+                    slice = block2048;
+                }
+                else
+                {
+                    slice = new byte[writeSize];
+                    System.Buffer.BlockCopy(wire, pos, slice, 0, writeSize);
+                }
+
+                uint written;
+                if (!WinUsb_WritePipe(winUsbHandle, outPipe, slice, (uint)writeSize, out written, IntPtr.Zero) || written != writeSize)
+                {
+                    LastError = "Frame write err=" + Marshal.GetLastWin32Error();
+                    Disconnect();
+                    return false;
+                }
+                pos += 4096;
+            }
+
+            byte[] ack = new byte[512];
+            uint ackGot;
+            if (!WinUsb_ReadPipe(winUsbHandle, inPipe, ack, 512, out ackGot, IntPtr.Zero))
+            {
+                LastError = "Frame ACK err=" + Marshal.GetLastWin32Error();
+                Disconnect();
+                return false;
+            }
+            return true;
+        }
+
+        static byte[] EncodeJpeg(Bitmap src, int rotateDeg)
+        {
+            if (jpegCodec == null)
+            {
+                foreach (ImageCodecInfo c in ImageCodecInfo.GetImageEncoders())
+                    if (c.MimeType == "image/jpeg") { jpegCodec = c; break; }
+            }
+
+            Bitmap toSend = src;
+            bool cloned = false;
+            if (rotateDeg == 180)
+            {
+                toSend = (Bitmap)src.Clone();
+                toSend.RotateFlip(RotateFlipType.Rotate180FlipNone);
+                cloned = true;
+            }
+
+            try
+            {
+                long[] qualities = { 84L, 74L, 62L };
+                for (int q = 0; q < qualities.Length; q++)
+                {
+                    using (var ms = new MemoryStream())
+                    using (var ep = new EncoderParameters(1))
+                    {
+                        ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, qualities[q]);
+                        toSend.Save(ms, jpegCodec, ep);
+                        byte[] data = ms.ToArray();
+                        if (data.Length < 440000 || q == qualities.Length - 1) return data;
+                    }
+                }
+                return null;
+            }
+            finally
+            {
+                if (cloned) toSend.Dispose();
+            }
+        }
+
+        public void Disconnect()
+        {
+            if (winUsbHandle != IntPtr.Zero)
+            {
+                try { WinUsb_Free(winUsbHandle); } catch { }
+                winUsbHandle = IntPtr.Zero;
+            }
+            if (fileHandle != IntPtr.Zero)
+            {
+                try { CloseHandle(fileHandle); } catch { }
+                fileHandle = IntPtr.Zero;
+            }
+        }
+
+        public void Dispose()
+        {
+            Disconnect();
+        }
+    }
+
+    static class Program
+    {
+        [DllImport("kernel32.dll")]
+        static extern bool FreeConsole();
+
+        static void KillProcessByName(string name)
+        {
+            int selfPid = Process.GetCurrentProcess().Id;
+            try
+            {
+                foreach (Process old in Process.GetProcessesByName(name))
+                {
+                    using (old)
+                    {
+                        if (old.Id == selfPid) continue;
+                        try
+                        {
+                            old.CloseMainWindow();
+                            if (!old.WaitForExit(900))
+                            {
+                                old.Kill();
+                                old.WaitForExit(1500);
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        [STAThread]
+        static int Main(string[] args)
+        {
+            string previewSquare = null;
+            string previewWide = null;
+            string previewState = "dashboard";
+            bool diag = false;
+            bool openUi = false;
+
+            for (int i = 0; i < args.Length; i++)
+            {
+                string a = args[i].ToLowerInvariant();
+                if ((a == "--lovingcool-preview-png" || a == "--preview-square") && i + 1 < args.Length) previewSquare = args[++i];
+                else if ((a == "--preview-wide" || a == "--preview-png") && i + 1 < args.Length) previewWide = args[++i];
+                else if (a == "--preview-state" && i + 1 < args.Length) previewState = args[++i].ToLowerInvariant();
+                else if (a == "--diag" || a == "--lovingcool-diag" || a == "--dual-diag") diag = true;
+                else if (a == "--ui") openUi = true;
+                else if (a == "-h" || a == "--help")
+                {
+                    Console.WriteLine("KuroHUD - Native Dual-Display Hardware Monitor & Visualizer");
+                    Console.WriteLine("  --ui                                   Open KuroHUD Control Center");
+                    Console.WriteLine("  --diag                                 Print hardware, display & sensor diagnostics");
+                    Console.WriteLine("  --preview-wide <png> --preview-state <dashboard|music|gaming>");
+                    Console.WriteLine("  --preview-square <png> --preview-state <dashboard|music|gaming>");
+                    return 0;
+                }
+            }
+
+            Config cfg = Config.Load(AppPaths.ConfPath);
+
+            if (diag)
+            {
+                var diagThread = new Thread(() => RunDiag(cfg));
+                diagThread.SetApartmentState(ApartmentState.MTA);
+                diagThread.Start();
+                diagThread.Join();
+                return 0;
+            }
+
+            if (previewSquare != null || previewWide != null)
+            {
+                int exitCode = 0;
+                var mta = new Thread(() =>
+                {
+                    try
+                    {
+                        using (var sensors = new HardwareSensors())
+                        using (var media = new MediaReader())
+                        using (var audio = new WasapiCava(64))
+                        {
+                            sensors.Update();
+                            media.Update();
+                            sensors.Weather.FetchSyncOnce(cfg.WeatherCity, 3500);
+                            Thread.Sleep(250);
+                            sensors.Update();
+                            audio.Update();
+
+                            ScreenMode mode = ScreenMode.Dashboard;
+                            if (previewState == "music") mode = ScreenMode.Music;
+                            else if (previewState == "gaming") mode = ScreenMode.Gaming;
+
+                            if (sensors.CpuTemp <= 0f)
+                            {
+                                try
+                                {
+                                    string stPath = File.Exists(AppPaths.StatusPath) ? AppPaths.StatusPath : Path.Combine(AppPaths.AppDir, "lovingcool_status.txt");
+                                    if (File.Exists(stPath))
+                                    {
+                                        foreach (string ln in File.ReadAllLines(stPath))
+                                        {
+                                            string[] kv = ln.Split('=');
+                                            if (kv.Length == 2)
+                                            {
+                                                float f;
+                                                if (kv[0] == "cpu_temp" && float.TryParse(kv[1], NumberStyles.Float, CultureInfo.InvariantCulture, out f)) sensors.CpuTemp = f;
+                                                else if (kv[0] == "cpu_power" && float.TryParse(kv[1], NumberStyles.Float, CultureInfo.InvariantCulture, out f)) sensors.CpuPower = f;
+                                            }
+                                        }
+                                    }
+                                }
+                                catch { }
+                            }
+
+                            if (mode == ScreenMode.Music)
+                            {
+                                if (string.IsNullOrEmpty(media.Title))
+                                {
+                                    media.Title = "Ocean Breeze";
+                                    media.Artist = "ALL3RGY";
+                                    media.Album = "KuroBeat Sessions";
+                                    media.Position = TimeSpan.FromSeconds(72);
+                                    media.Duration = TimeSpan.FromSeconds(160);
+                                    media.IsPlaying = true;
+                                }
+                                if (audio.PeakLevel < 0.02f) audio.InjectDemoSpectrum();
+                            }
+                            else if (mode == ScreenMode.Gaming)
+                            {
+                                sensors.InjectDemoGaming();
+                            }
+
+                            if (previewSquare != null)
+                            {
+                                using (Bitmap bmp = Renderer.RenderFrame(480, 480, cfg, sensors, media, audio, mode))
+                                    bmp.Save(previewSquare, ImageFormat.Png);
+                            }
+                            if (previewWide != null)
+                            {
+                                using (Bitmap bmp = Renderer.RenderWideFrame(1920, 462, cfg, sensors, media, audio, mode))
+                                    bmp.Save(previewWide, ImageFormat.Png);
+                            }
+                        }
+                    }
+                    catch (Exception ex) { Console.Error.WriteLine(ex.ToString()); exitCode = 1; }
+                });
+                mta.SetApartmentState(ApartmentState.MTA);
+                mta.Start();
+                mta.Join();
+                return exitCode;
+            }
+
+            bool createdNew = false;
+            Mutex mutex = null;
+            try
+            {
+                var sid = new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null);
+                var mSec = new MutexSecurity();
+                mSec.AddAccessRule(new MutexAccessRule(sid, MutexRights.FullControl, AccessControlType.Allow));
+                mutex = new Mutex(true, "Local\\KuroHUD_SingleInstance_Mutex", out createdNew, mSec);
+            }
+            catch (UnauthorizedAccessException) { createdNew = false; }
+
+            try
+            {
+                if (!createdNew)
+                {
+                    try
+                    {
+                        using (var ev = EventWaitHandle.OpenExisting("Local\\KuroHUD_ShowUi", EventWaitHandleRights.Modify | EventWaitHandleRights.Synchronize))
+                            ev.Set();
+                    }
+                    catch { }
+                    return 0;
+                }
+
+                bool isAdmin = false;
+                try
+                {
+                    var id = WindowsIdentity.GetCurrent();
+                    isAdmin = new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
+                }
+                catch { }
+                bool skipElevate = Array.Exists(args, a => string.Equals(a, "--no-elevate", StringComparison.OrdinalIgnoreCase));
+                if (!isAdmin && !skipElevate)
+                {
+                    if (mutex != null) { try { mutex.ReleaseMutex(); } catch { } mutex.Dispose(); mutex = null; }
+                    try
+                    {
+                        var psi = new ProcessStartInfo
+                        {
+                            FileName = Application.ExecutablePath,
+                            Arguments = string.Join(" ", Array.ConvertAll(args, a => a.IndexOf(' ') >= 0 ? "\"" + a + "\"" : a)),
+                            WorkingDirectory = AppPaths.AppDir,
+                            UseShellExecute = true,
+                            Verb = "runas"
+                        };
+                        Process.Start(psi);
+                        return 0;
+                    }
+                    catch { }
+                }
+
+                FreeConsole();
+                KillProcessByName("lovingcool_lcd");
+                KillProcessByName("trofeo_lcd");
+                KillProcessByName("trofeo_lcd_core");
+
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.ThreadException += (s, exArgs) => KuroLog.Write("UI ThreadException: " + exArgs.Exception);
+
+                using (var app = new TrayApp(cfg, openUi))
+                {
+                    Application.Run();
+                }
+            }
+            finally
+            {
+                if (mutex != null) mutex.Dispose();
+            }
+            return 0;
+        }
+
+        static void RunDiag(Config cfg)
+        {
+            Console.WriteLine("=== KuroHUD Native Dual-Display Diagnostics ===");
+            Console.WriteLine("App Dir: " + AppPaths.AppDir);
+            Console.WriteLine("Config: " + cfg.ConfPath + " | mode=" + cfg.Mode + " | fps=" + cfg.IdleFps + "/" + cfg.ActiveFps +
+                " | brightness=" + cfg.Brightness + "% | trofeo_rot=" + cfg.TrofeoRotate + " | sleep_sync=" + cfg.SyncMonitorSleep);
+            string trofeoPath = TrofeoWinUsbDriver.FindDevicePath();
+            Console.WriteLine("Thermalright Trofeo WinUSB: " + (trofeoPath ?? "NOT FOUND"));
+            string port = SerialDriver.FindPort(cfg.Port);
+            Console.WriteLine("Lovingcool AIO Serial Port: " + (port ?? "NOT FOUND"));
+            using (var s = new HardwareSensors())
+            {
+                s.Update();
+                s.Weather.FetchSyncOnce(cfg.WeatherCity, 3000);
+                Thread.Sleep(250);
+                s.Update();
+                string wt, wc, wd;
+                s.Weather.GetSnapshot(out wt, out wc, out wd);
+                Console.WriteLine(string.Format("CPU: {0} ({1}) | Load={2:0}% | Temp={3:0}C | Power={4:0}W | Freq={5:0.00}GHz | PawnIO={6}",
+                    s.CpuName, s.CpuShortName, s.CpuLoad, s.CpuTemp, s.CpuPower, s.CpuGhz, s.PawnStatus));
+                Console.WriteLine(string.Format("GPU: {0} ({1}) | Load={2:0}% (Game {3:0}%) | Temp={4:0}C | Clock={5:0}MHz | Power={6:0}W | FPS={7:0}",
+                    s.GpuName, s.GpuShortName, s.GpuLoad, s.EffectiveGameGpuLoad, s.GpuTemp, s.GpuClockMHz, s.GpuPower, s.GameFps));
+                Console.WriteLine(string.Format("RAM: {0:0.0} / {1:0.0} GB ({2:0}%) | NET: D={3:0}KB/s U={4:0}KB/s | DISK: R={5:0.0}MB/s W={6:0.0}MB/s",
+                    s.RamUsedGb, s.RamTotalGb, s.RamPercent, s.NetDownKbps, s.NetUpKbps, s.DiskReadMbps, s.DiskWriteMbps));
+                Console.WriteLine(string.Format("Weather: {0} | {1} | {2}", wt, wc, wd));
+                Console.WriteLine(string.Format("Game: Active={0} | Name='{1}'", s.IsGameProcessActive, s.GameTitle));
+            }
+            using (var m = new MediaReader())
+            {
+                m.Update();
+                Console.WriteLine(string.Format("Media: Playing={0} | '{1}' - '{2}' ({3}) | Cover={4}",
+                    m.IsPlaying, m.Artist, m.Title, m.Album,
+                    m.CoverArt != null ? (m.CoverArt.Width + "x" + m.CoverArt.Height) : "null"));
+            }
+        }
+    }
+
+    class Config
+    {
+        public string Port = "auto";
+        public string Mode = "auto"; // auto | dashboard | music | gaming | off
+        public int Rotate = -1;      // Lovingcool: -1 = auto, or 0, 90, 180, 270
+        public int TrofeoRotate = 180; // Thermalright Trofeo: 180 or 0
+        public int ActiveFps = 25;
+        public int IdleFps = 15;
+        public Color ThemeColor = Color.FromArgb(0, 255, 255); // #00FFFF
+        public int Brightness = 100;
+        public bool GamingScreen = true;
+        public int GamingGpuPercent = 50;
+        public int GamingDelaySec = 1;
+        public int GamingHoldSec = 2;
+        public string ClockFormat = "12h";
+        public string WeatherCity = "auto";
+        public bool SyncMonitorSleep = true;
+        public string ConfPath;
+
+        public static Config Load(string path)
+        {
+            var c = new Config { ConfPath = path };
+            string sourcePath = path;
+            if (!File.Exists(sourcePath) && File.Exists(AppPaths.LegacyLovingcoolConf))
+                sourcePath = AppPaths.LegacyLovingcoolConf;
+
+            if (!File.Exists(sourcePath))
+            {
+                c.Save();
+                return c;
+            }
+            try
+            {
+                foreach (string raw in File.ReadAllLines(sourcePath))
+                {
+                    string line = raw.Trim();
+                    if (line.Length == 0 || line.StartsWith("#") || line.StartsWith(";")) continue;
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string k = line.Substring(0, eq).Trim().ToLowerInvariant();
+                    string v = line.Substring(eq + 1).Trim();
+                    int hash = v.IndexOf(" #");
+                    if (hash >= 0) v = v.Substring(0, hash).Trim();
+
+                    if (k == "port") c.Port = v;
+                    else if (k == "mode") c.Mode = v.ToLowerInvariant();
+                    else if (k == "rotate")
+                    {
+                        if (v.Equals("auto", StringComparison.OrdinalIgnoreCase)) c.Rotate = -1;
+                        else { int r; if (int.TryParse(v, out r)) c.Rotate = r; }
+                    }
+                    else if (k == "trofeo_rotate") { int r; if (int.TryParse(v, out r)) c.TrofeoRotate = (r == 0 ? 0 : 180); }
+                    else if (k == "active_fps") { int f; if (int.TryParse(v, out f)) c.ActiveFps = Math.Max(5, Math.Min(30, f)); }
+                    else if (k == "idle_fps") { int f; if (int.TryParse(v, out f)) c.IdleFps = Math.Max(1, Math.Min(30, f)); }
+                    else if (k == "brightness") { int b; if (int.TryParse(v, out b)) c.Brightness = Math.Max(10, Math.Min(100, b)); }
+                    else if (k == "gaming_screen") c.GamingScreen = !v.Equals("false", StringComparison.OrdinalIgnoreCase) && v != "0";
+                    else if (k == "gaming_gpu_percent") { int g; if (int.TryParse(v, out g)) c.GamingGpuPercent = Math.Max(5, Math.Min(95, g)); }
+                    else if (k == "gaming_delay") { int d; if (int.TryParse(v, out d)) c.GamingDelaySec = Math.Max(0, Math.Min(60, d)); }
+                    else if (k == "gaming_hold") { int h; if (int.TryParse(v, out h)) c.GamingHoldSec = Math.Max(0, Math.Min(120, h)); }
+                    else if (k == "clock_format") c.ClockFormat = v.ToLowerInvariant();
+                    else if (k == "weather_city") c.WeatherCity = string.IsNullOrWhiteSpace(v) ? "auto" : v;
+                    else if (k == "sync_monitor_sleep") c.SyncMonitorSleep = !v.Equals("false", StringComparison.OrdinalIgnoreCase) && v != "0";
+                    else if (k == "color")
+                    {
+                        string hex = v.TrimStart('#');
+                        if (hex.Length == 6)
+                        {
+                            int rgb;
+                            if (int.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out rgb))
+                                c.ThemeColor = Color.FromArgb((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+                        }
+                    }
+                }
+            }
+            catch { }
+            if (!File.Exists(path)) c.Save();
+            return c;
+        }
+
+        public void Save()
+        {
+            try
+            {
+                var sb = new StringBuilder();
+                sb.AppendLine("# KuroHUD Native Dual-Display Configuration");
+                sb.AppendLine("# Changes to this file are reloaded automatically!");
+                sb.AppendLine();
+                sb.AppendLine("port = " + Port + "               # Lovingcool COM port: auto, or COM5");
+                sb.AppendLine("mode = " + Mode + "               # auto | dashboard | music | gaming | off");
+                sb.AppendLine("trofeo_rotate = " + TrofeoRotate + "        # Thermalright Trofeo rotation: 180 | 0");
+                sb.AppendLine("rotate = " + (Rotate < 0 ? "auto" : Rotate.ToString()) + "             # Lovingcool rotation: auto | 0 | 90 | 180 | 270");
+                sb.AppendLine(string.Format("color = #{0:X2}{1:X2}{2:X2}          # Theme accent color (#00FFFF)", ThemeColor.R, ThemeColor.G, ThemeColor.B));
+                sb.AppendLine("active_fps = " + ActiveFps + "           # FPS during music / gaming");
+                sb.AppendLine("idle_fps = " + IdleFps + "              # FPS on system dashboard");
+                sb.AppendLine("brightness = " + Brightness + "          # 10 - 100 (applies to both displays)");
+                sb.AppendLine("clock_format = " + ClockFormat + "        # 12h | 24h");
+                sb.AppendLine("weather_city = " + WeatherCity + "        # auto (GeoIP) or city name");
+                sb.AppendLine("sync_monitor_sleep = " + (SyncMonitorSleep ? "true" : "false") + " # Turn off both screens when main monitor sleeps");
+                sb.AppendLine();
+                sb.AppendLine("# --- Automatic Gaming Screen ---");
+                sb.AppendLine("gaming_screen = " + (GamingScreen ? "true" : "false") + "      # Auto-switch & lock Gaming Mode while a game is open");
+                sb.AppendLine("gaming_gpu_percent = " + GamingGpuPercent + "   # Fallback GPU % threshold for unknown 3D apps");
+                sb.AppendLine("gaming_delay = " + GamingDelaySec + "          # Seconds GPU stays above threshold before switching");
+                sb.AppendLine("gaming_hold = " + GamingHoldSec + "           # Seconds gaming screen stays after non-locked GPU drops");
+                File.WriteAllText(ConfPath, sb.ToString());
+            }
+            catch { }
+        }
+    }
+
+    sealed class TelemetrySnapshot
+    {
+        public string MasterStatus = "Active";
+        public string TrofeoStatus = "Connecting...";
+        public string LovingcoolStatus = "Connecting...";
+        public string CpuName = "CPU";
+        public string CpuShortName = "CPU";
+        public float CpuLoad;
+        public float CpuTemp;
+        public float CpuPower;
+        public float CpuGhz;
+        public string GpuName = "GPU";
+        public string GpuShortName = "GPU";
+        public float GpuLoad;
+        public float WallpaperGpuLoad;
+        public float EffectiveGpuLoad;
+        public float GpuTemp;
+        public float GpuHotspot;
+        public float GpuClockMHz;
+        public float GpuPower;
+        public float RamUsedGb;
+        public float RamTotalGb;
+        public float RamPercent;
+        public float NetDownKbps;
+        public float NetUpKbps;
+        public float DiskReadMbps;
+        public float DiskWriteMbps;
+        public string WeatherSummary = "--";
+        public float GameFps;
+        public string GameTitle = "ACTIVE GAME";
+        public bool IsGameActive;
+        public string MediaSummary = "None";
+        public string PawnStatus = "";
+        public DateTime UpdatedAt = DateTime.MinValue;
+    }
+
+    class TrayApp : IDisposable
+    {
+        public readonly Config cfg;
+        readonly NotifyIcon tray;
+        readonly Icon trayIcon;
+        readonly DisplayPowerWatcher powerWatcher;
+        readonly Thread mainWorker;
+        readonly Thread trofeoWorker;
+        readonly AutoResetEvent wakeEvent = new AutoResetEvent(false);
+        readonly AutoResetEvent trofeoWakeEvent = new AutoResetEvent(false);
+        readonly EventWaitHandle showUiEvent;
+        readonly System.Windows.Forms.Timer uiTimer;
+        readonly object snapLock = new object();
+        readonly object sharedStateLock = new object();
+        TelemetrySnapshot latestSnap = new TelemetrySnapshot();
+        ControlCenterForm controlForm;
+
+        volatile bool physicalMonitorOff;
+        volatile bool manualScreenOff;
+        volatile bool stopping;
+        volatile bool reconnectRequested;
+        volatile string lovingStatusText = "Starting...";
+        volatile string trofeoStatusText = "Starting...";
+        volatile ScreenMode currentActiveMode = ScreenMode.Dashboard;
+        volatile bool currentEffectiveOff;
+
+        HardwareSensors sharedSensors;
+        MediaReader sharedMedia;
+        WasapiCava sharedAudio;
+        DateTime lastConfCheck = DateTime.UtcNow;
+        DateTime lastConfWrite;
+
+        public bool IsManualScreenOff { get { return manualScreenOff; } }
+        public bool IsEffectiveOff { get { return manualScreenOff || (physicalMonitorOff && cfg.SyncMonitorSleep); } }
+        public bool IsPhysicalMonitorOff { get { return physicalMonitorOff; } }
+
+        public TrayApp(Config cfg, bool openUiOnStart)
+        {
+            this.cfg = cfg;
+            if (this.cfg.Mode == "off") this.cfg.Mode = "auto";
+            this.cfg.Save();
+            if (File.Exists(cfg.ConfPath)) lastConfWrite = File.GetLastWriteTimeUtc(cfg.ConfPath);
+
+            bool createdEv;
+            var evSec = new EventWaitHandleSecurity();
+            evSec.AddAccessRule(new EventWaitHandleAccessRule(
+                new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
+                EventWaitHandleRights.Modify | EventWaitHandleRights.Synchronize,
+                AccessControlType.Allow));
+            showUiEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\KuroHUD_ShowUi", out createdEv, evSec);
+
+            var menu = new ContextMenuStrip();
+            menu.Renderer = new ToolStripProfessionalRenderer(new CyanDarkColorTable());
+            menu.BackColor = Color.FromArgb(6, 18, 26);
+            menu.ForeColor = Color.FromArgb(220, 250, 255);
+
+            var openUiItem = new ToolStripMenuItem("Open KuroHUD Control Center...") { Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
+            openUiItem.Click += (s, e) => ShowControlCenter();
+            var masterItem = new ToolStripMenuItem("Displays: Initializing...") { Enabled = false };
+            var trofeoItem = new ToolStripMenuItem("Thermalright: Starting...") { Enabled = false };
+            var lcItem = new ToolStripMenuItem("Lovingcool: Starting...") { Enabled = false };
+            menu.Items.Add(openUiItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(masterItem);
+            menu.Items.Add(trofeoItem);
+            menu.Items.Add(lcItem);
+            menu.Items.Add(new ToolStripSeparator());
+
+            var modeMenu = new ToolStripMenuItem("Master Mode (Both Screens)");
+            var mAuto = new ToolStripMenuItem("Auto-Switch (Dashboard / Music / Gaming)", null, (s, e) => SetMasterMode("auto"));
+            var mDash = new ToolStripMenuItem("System Dashboard Only", null, (s, e) => SetMasterMode("dashboard"));
+            var mMusic = new ToolStripMenuItem("Music + Visualizer Only", null, (s, e) => SetMasterMode("music"));
+            var mGame = new ToolStripMenuItem("Gaming Telemetry Only", null, (s, e) => SetMasterMode("gaming"));
+            var mOff = new ToolStripMenuItem("Turn Off Both Screens", null, (s, e) => SetManualScreenOff(!manualScreenOff));
+            modeMenu.DropDownItems.AddRange(new ToolStripItem[] { mAuto, mDash, mMusic, mGame, new ToolStripSeparator(), mOff });
+            menu.Items.Add(modeMenu);
+
+            var mSleepSync = new ToolStripMenuItem("Auto-Sleep With Main Monitor", null, (s, e) => SetSyncMonitorSleep(!cfg.SyncMonitorSleep));
+            menu.Items.Add(mSleepSync);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Reconnect Displays", null, (s, e) => RequestReconnect());
+            menu.Items.Add("Edit kurohud.conf", null, (s, e) => OpenFileInNotepad(cfg.ConfPath));
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Exit KuroHUD", null, (s, e) => ExitAll());
+
+            menu.Opening += (s, e) =>
+            {
+                bool effOff = IsEffectiveOff;
+                masterItem.Text = effOff
+                    ? (manualScreenOff ? "State: Manual Screen Off (Both)" : "State: Monitor Sleep (Both Off)")
+                    : string.Format("State: Active | Synced FPS {0}/{1} | Brightness {2}%", cfg.IdleFps, cfg.ActiveFps, cfg.Brightness);
+                trofeoItem.Text = "Thermalright: " + trofeoStatusText;
+                lcItem.Text = "Lovingcool: " + lovingStatusText;
+
+                mAuto.Checked = !manualScreenOff && cfg.Mode == "auto";
+                mDash.Checked = !manualScreenOff && cfg.Mode == "dashboard";
+                mMusic.Checked = !manualScreenOff && cfg.Mode == "music";
+                mGame.Checked = !manualScreenOff && cfg.Mode == "gaming";
+                mOff.Checked = manualScreenOff;
+                mSleepSync.Checked = cfg.SyncMonitorSleep;
+            };
+
+            trayIcon = CreateCyanIcon();
+            tray = new NotifyIcon
+            {
+                Icon = trayIcon,
+                Text = "KuroHUD",
+                ContextMenuStrip = menu,
+                Visible = true
+            };
+            tray.DoubleClick += (s, e) => ShowControlCenter();
+
+            powerWatcher = new DisplayPowerWatcher(off =>
+            {
+                physicalMonitorOff = off;
+                UpdateSleepState();
+                wakeEvent.Set();
+                trofeoWakeEvent.Set();
+            });
+
+            DateTime settleEnd = DateTime.UtcNow.AddMilliseconds(200);
+            while (DateTime.UtcNow < settleEnd)
+            {
+                Application.DoEvents();
+                Thread.Sleep(20);
+            }
+            UpdateSleepState();
+
+            KuroLog.Write("KuroHUD native dual-display engine started (mode=" + cfg.Mode + ", fps=" + cfg.IdleFps + "/" + cfg.ActiveFps + ")");
+
+            mainWorker = new Thread(RunMainLoop) { IsBackground = true, Name = "KuroMainWorker" };
+            mainWorker.SetApartmentState(ApartmentState.MTA);
+            mainWorker.Start();
+
+            trofeoWorker = new Thread(RunTrofeoLoop) { IsBackground = true, Name = "KuroTrofeoWorker" };
+            trofeoWorker.SetApartmentState(ApartmentState.MTA);
+            trofeoWorker.Start();
+
+            uiTimer = new System.Windows.Forms.Timer { Interval = 250 };
+            uiTimer.Tick += (s, e) =>
+            {
+                if (stopping) return;
+                try
+                {
+                    if (showUiEvent.WaitOne(0)) ShowControlCenter();
+                    string tip = IsEffectiveOff ? "KuroHUD (Off)" : "KuroHUD (" + cfg.Mode + ")";
+                    if (tip.Length >= 63) tip = tip.Substring(0, 62);
+                    if (tray.Text != tip) tray.Text = tip;
+                }
+                catch { }
+            };
+            uiTimer.Start();
+
+            if (openUiOnStart) ShowControlCenter();
+        }
+
+        public TelemetrySnapshot GetSnapshot()
+        {
+            lock (snapLock) return latestSnap;
+        }
+
+        public void ShowControlCenter()
+        {
+            if (stopping) return;
+            try
+            {
+                if (controlForm == null || controlForm.IsDisposed)
+                    controlForm = new ControlCenterForm(this);
+                if (!controlForm.Visible) controlForm.Show();
+                if (controlForm.WindowState == FormWindowState.Minimized) controlForm.WindowState = FormWindowState.Normal;
+                controlForm.BringToFront();
+                controlForm.Activate();
+                controlForm.RefreshUi();
+            }
+            catch (Exception ex) { KuroLog.Write("ShowControlCenter error: " + ex); }
+        }
+
+        public void UpdateSleepState()
+        {
+            bool effOff = IsEffectiveOff;
+            currentEffectiveOff = effOff;
+            SapphireGpuRgbController.SetOff(effOff, KuroLog.Write);
+        }
+
+        public void SetMasterMode(string m)
+        {
+            manualScreenOff = false;
+            cfg.Mode = (m ?? "auto").ToLowerInvariant();
+            if (cfg.Mode == "off") { SetManualScreenOff(true); return; }
+            cfg.Save();
+            lastConfWrite = File.Exists(cfg.ConfPath) ? File.GetLastWriteTimeUtc(cfg.ConfPath) : DateTime.MinValue;
+            UpdateSleepState();
+            wakeEvent.Set();
+            trofeoWakeEvent.Set();
+        }
+
+        public void SetManualScreenOff(bool off)
+        {
+            manualScreenOff = off;
+            UpdateSleepState();
+            wakeEvent.Set();
+            trofeoWakeEvent.Set();
+        }
+
+        public void SetMasterBrightness(int brightness)
+        {
+            cfg.Brightness = Math.Max(10, Math.Min(100, brightness));
+            cfg.Save();
+            lastConfWrite = File.Exists(cfg.ConfPath) ? File.GetLastWriteTimeUtc(cfg.ConfPath) : DateTime.MinValue;
+            wakeEvent.Set();
+            trofeoWakeEvent.Set();
+        }
+
+        public void SetSyncedFps(int idleFps, int activeFps)
+        {
+            cfg.IdleFps = Math.Max(1, Math.Min(30, idleFps));
+            cfg.ActiveFps = Math.Max(5, Math.Min(30, activeFps));
+            cfg.Save();
+            lastConfWrite = File.Exists(cfg.ConfPath) ? File.GetLastWriteTimeUtc(cfg.ConfPath) : DateTime.MinValue;
+            wakeEvent.Set();
+            trofeoWakeEvent.Set();
+        }
+
+        public void SetRotate(int r)
+        {
+            cfg.Rotate = r;
+            cfg.Save();
+            lastConfWrite = File.Exists(cfg.ConfPath) ? File.GetLastWriteTimeUtc(cfg.ConfPath) : DateTime.MinValue;
+            wakeEvent.Set();
+        }
+
+        public void SetTrofeoRotate(int r)
+        {
+            cfg.TrofeoRotate = (r == 0 ? 0 : 180);
+            cfg.Save();
+            lastConfWrite = File.Exists(cfg.ConfPath) ? File.GetLastWriteTimeUtc(cfg.ConfPath) : DateTime.MinValue;
+            trofeoWakeEvent.Set();
+        }
+
+        public void SetWeatherCity(string city)
+        {
+            cfg.WeatherCity = string.IsNullOrWhiteSpace(city) ? "auto" : city.Trim();
+            cfg.Save();
+            lastConfWrite = File.Exists(cfg.ConfPath) ? File.GetLastWriteTimeUtc(cfg.ConfPath) : DateTime.MinValue;
+            wakeEvent.Set();
+        }
+
+        public void SetSyncMonitorSleep(bool enabled)
+        {
+            cfg.SyncMonitorSleep = enabled;
+            cfg.Save();
+            lastConfWrite = File.Exists(cfg.ConfPath) ? File.GetLastWriteTimeUtc(cfg.ConfPath) : DateTime.MinValue;
+            UpdateSleepState();
+            wakeEvent.Set();
+            trofeoWakeEvent.Set();
+        }
+
+        public void RequestReconnect()
+        {
+            reconnectRequested = true;
+            wakeEvent.Set();
+            trofeoWakeEvent.Set();
+        }
+
+        static void OpenFileInNotepad(string path)
+        {
+            try { if (File.Exists(path)) Process.Start("notepad.exe", "\"" + path + "\""); } catch { }
+        }
+
+        public void ExitAll()
+        {
+            stopping = true;
+            manualScreenOff = false;
+            SapphireGpuRgbController.SetOff(false, KuroLog.Write);
+            wakeEvent.Set();
+            trofeoWakeEvent.Set();
+            if (uiTimer != null) uiTimer.Stop();
+            if (controlForm != null && !controlForm.IsDisposed) controlForm.ForceClose();
+            try { if (trofeoWorker != null && trofeoWorker.IsAlive) trofeoWorker.Join(1800); } catch { }
+            try { if (mainWorker != null && mainWorker.IsAlive) mainWorker.Join(1500); } catch { }
+            if (tray != null) tray.Visible = false;
+            Application.Exit();
+        }
+
+        static Icon CreateCyanIcon()
+        {
+            try
+            {
+                Icon embedded = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                if (embedded != null) return embedded;
+            }
+            catch { }
+            using (var bmp = new Bitmap(16, 16))
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.Clear(Color.FromArgb(4, 18, 24));
+                using (var pen = new Pen(Color.FromArgb(0, 255, 255), 2f))
+                    g.DrawRectangle(pen, 1, 1, 13, 13);
+                return Icon.FromHandle(bmp.GetHicon());
+            }
+        }
+
+        void RunTrofeoLoop()
+        {
+            using (var trofeo = new TrofeoWinUsbDriver())
+            {
+                ScreenMode? lastMode = null;
+                bool? lastOff = null;
+                Bitmap blackFrame = null;
+                Bitmap lastSent = null;
+                Bitmap fadeFrom = null;
+                DateTime fadeStart = DateTime.MinValue;
+                const double FadeMs = 450.0;
+                int failCount = 0;
+
+                try
+                {
+                    while (!stopping)
+                    {
+                        var sw = Stopwatch.StartNew();
+                        try
+                        {
+                            if (reconnectRequested && trofeo.IsConnected)
+                            {
+                                trofeo.Disconnect();
+                                reconnectRequested = false;
+                            }
+
+                            if (!trofeo.IsConnected)
+                            {
+                                trofeoStatusText = "Connecting...";
+                                if (!trofeo.Connect())
+                                {
+                                    failCount++;
+                                    trofeoStatusText = trofeo.LastError ?? "Not connected";
+                                    trofeoWakeEvent.WaitOne(Math.Min(5000, 1500 + failCount * 500));
+                                    continue;
+                                }
+                                failCount = 0;
+                            }
+
+                            HardwareSensors s;
+                            MediaReader m;
+                            WasapiCava a;
+                            lock (sharedStateLock)
+                            {
+                                s = sharedSensors;
+                                m = sharedMedia;
+                                a = sharedAudio;
+                            }
+                            if (s == null || m == null || a == null)
+                            {
+                                trofeoWakeEvent.WaitOne(100);
+                                continue;
+                            }
+
+                            bool isOff = currentEffectiveOff;
+                            ScreenMode mode = currentActiveMode;
+
+                            trofeoStatusText = isOff
+                                ? string.Format("WinUSB ({0}x{1}) · {2}", trofeo.Width, trofeo.Height,
+                                    manualScreenOff ? "Screen Off" : "Monitor Sleep")
+                                : string.Format("WinUSB ({0}x{1}) · {2}", trofeo.Width, trofeo.Height,
+                                    mode == ScreenMode.Gaming ? "Gaming Telemetry" :
+                                    (mode == ScreenMode.Music ? "Music + Visualizer" : "System Dashboard"));
+
+                            bool stateChanged = (lastOff.HasValue && isOff != lastOff.Value) ||
+                                                (!isOff && lastMode.HasValue && mode != lastMode.Value);
+                            if (stateChanged && lastSent != null)
+                            {
+                                if (fadeFrom != null) fadeFrom.Dispose();
+                                fadeFrom = lastSent;
+                                lastSent = null;
+                                fadeStart = DateTime.UtcNow;
+                            }
+
+                            if (blackFrame == null || blackFrame.Width != trofeo.Width || blackFrame.Height != trofeo.Height)
+                            {
+                                if (blackFrame != null) blackFrame.Dispose();
+                                blackFrame = new Bitmap(trofeo.Width, trofeo.Height, PixelFormat.Format24bppRgb);
+                                using (var bg = Graphics.FromImage(blackFrame)) bg.Clear(Color.Black);
+                            }
+
+                            Bitmap finalFrame = isOff
+                                ? new Bitmap(blackFrame)
+                                : Renderer.RenderWideFrame(trofeo.Width, trofeo.Height, cfg, s, m, a, mode);
+                            try
+                            {
+                                if (fadeFrom != null)
+                                {
+                                    double elapsedMs = (DateTime.UtcNow - fadeStart).TotalMilliseconds;
+                                    if (elapsedMs >= FadeMs)
+                                    {
+                                        fadeFrom.Dispose();
+                                        fadeFrom = null;
+                                    }
+                                    else
+                                    {
+                                        float t = (float)Math.Max(0.0, Math.Min(1.0, elapsedMs / FadeMs));
+                                        Bitmap blended = Renderer.BlendFrames(fadeFrom, finalFrame, t);
+                                        finalFrame.Dispose();
+                                        finalFrame = blended;
+                                    }
+                                }
+
+                                if (trofeo.SendFrame(finalFrame, cfg.TrofeoRotate))
+                                {
+                                    if (lastSent != null) lastSent.Dispose();
+                                    lastSent = finalFrame;
+                                    finalFrame = null;
+                                    lastOff = isOff;
+                                    if (!isOff) lastMode = mode;
+                                }
+                                else
+                                {
+                                    trofeoStatusText = trofeo.LastError ?? "Send error";
+                                    trofeoWakeEvent.WaitOne(1500);
+                                    continue;
+                                }
+                            }
+                            finally
+                            {
+                                if (finalFrame != null) finalFrame.Dispose();
+                            }
+
+                            // Keepalive on LY panels (~1 FPS when off so panel never reverts to Thermalright boot logo)
+                            int targetFps = fadeFrom != null
+                                ? Math.Max(22, cfg.ActiveFps)
+                                : (isOff ? 1 : (mode != ScreenMode.Dashboard ? Math.Max(18, cfg.ActiveFps) : Math.Max(8, cfg.IdleFps)));
+                            int frameMs = 1000 / Math.Max(1, targetFps);
+                            int sleep = frameMs - (int)sw.ElapsedMilliseconds;
+                            if (sleep > 4) trofeoWakeEvent.WaitOne(sleep);
+                        }
+                        catch (Exception ex)
+                        {
+                            trofeoStatusText = "Error: " + ex.Message;
+                            trofeo.Disconnect();
+                            trofeoWakeEvent.WaitOne(2000);
+                        }
+                    }
+                }
+                finally
+                {
+                    if (blackFrame != null) blackFrame.Dispose();
+                    if (lastSent != null) lastSent.Dispose();
+                    if (fadeFrom != null) fadeFrom.Dispose();
+                }
+            }
+        }
+
+        void RunMainLoop()
+        {
+            using (var sensors = new HardwareSensors())
+            using (var media = new MediaReader())
+            using (var audio = new WasapiCava(64))
+            using (var driver = new SerialDriver())
+            {
+                lock (sharedStateLock)
+                {
+                    sharedSensors = sensors;
+                    sharedMedia = media;
+                    sharedAudio = audio;
+                }
+
+                DateTime lastSensorUpdate = DateTime.MinValue;
+                DateTime lastStatusFile = DateTime.MinValue;
+                DateTime lastAudioActive = DateTime.MinValue;
+                DateTime gpuBusySince = DateTime.MinValue;
+                DateTime lastGamingActive = DateTime.MinValue;
+                ScreenMode? lastRenderedMode = null;
+                bool? lastOffState = null;
+                Bitmap blackFrame = null;
+                Bitmap lastSentFrame = null;
+                Bitmap fadeFromFrame = null;
+                DateTime fadeStartUtc = DateTime.MinValue;
+                const double FadeDurationMs = 500.0;
+
+                var mediaThread = new Thread(() =>
+                {
+                    while (!stopping)
+                    {
+                        bool prevPlaying = media.IsPlaying;
+                        media.Update();
+                        if (media.IsPlaying != prevPlaying || media.MediaChangedWake)
+                        {
+                            media.MediaChangedWake = false;
+                            wakeEvent.Set();
+                            trofeoWakeEvent.Set();
+                        }
+                        Thread.Sleep(250);
+                    }
+                }) { IsBackground = true, Name = "MediaPoller" };
+                mediaThread.SetApartmentState(ApartmentState.MTA);
+                mediaThread.Start();
+
+                try
+                {
+                    while (!stopping)
+                    {
+                        var sw = Stopwatch.StartNew();
+                        try
+                        {
+                            if ((DateTime.UtcNow - lastConfCheck).TotalSeconds >= 0.5)
+                            {
+                                lastConfCheck = DateTime.UtcNow;
+                                if (File.Exists(cfg.ConfPath))
+                                {
+                                    DateTime wt = File.GetLastWriteTimeUtc(cfg.ConfPath);
+                                    if (wt != lastConfWrite)
+                                    {
+                                        lastConfWrite = wt;
+                                        Config reloaded = Config.Load(cfg.ConfPath);
+                                        cfg.Mode = reloaded.Mode == "off" ? "auto" : reloaded.Mode;
+                                        cfg.Rotate = reloaded.Rotate;
+                                        cfg.TrofeoRotate = reloaded.TrofeoRotate;
+                                        cfg.ActiveFps = reloaded.ActiveFps;
+                                        cfg.IdleFps = reloaded.IdleFps;
+                                        cfg.ThemeColor = reloaded.ThemeColor;
+                                        cfg.Brightness = reloaded.Brightness;
+                                        cfg.GamingScreen = reloaded.GamingScreen;
+                                        cfg.GamingGpuPercent = reloaded.GamingGpuPercent;
+                                        cfg.GamingDelaySec = reloaded.GamingDelaySec;
+                                        cfg.GamingHoldSec = reloaded.GamingHoldSec;
+                                        cfg.ClockFormat = reloaded.ClockFormat;
+                                        cfg.WeatherCity = reloaded.WeatherCity;
+                                        cfg.SyncMonitorSleep = reloaded.SyncMonitorSleep;
+                                        UpdateSleepState();
+                                        trofeoWakeEvent.Set();
+                                    }
+                                }
+                            }
+
+                            DateTime now = DateTime.UtcNow;
+                            bool isOff = IsEffectiveOff;
+                            currentEffectiveOff = isOff;
+
+                            if ((now - lastSensorUpdate).TotalMilliseconds >= 1000.0)
+                            {
+                                sensors.Update();
+                                sensors.Weather.TriggerIfNeeded(cfg.WeatherCity);
+                                lastSensorUpdate = now;
+                            }
+
+                            bool isGaming = false;
+                            if (!isOff)
+                            {
+                                bool gpuAbove = sensors.EffectiveGameGpuLoad >= cfg.GamingGpuPercent;
+                                if (sensors.IsGameProcessActive)
+                                {
+                                    lastGamingActive = now;
+                                    isGaming = cfg.GamingScreen;
+                                }
+                                else
+                                {
+                                    if (gpuAbove)
+                                    {
+                                        if (gpuBusySince == DateTime.MinValue) gpuBusySince = now;
+                                        if ((now - gpuBusySince).TotalSeconds >= cfg.GamingDelaySec)
+                                            lastGamingActive = now;
+                                    }
+                                    else
+                                    {
+                                        gpuBusySince = DateTime.MinValue;
+                                    }
+                                    isGaming = cfg.GamingScreen && (lastGamingActive != DateTime.MinValue) &&
+                                               ((now - lastGamingActive).TotalSeconds <= cfg.GamingHoldSec);
+                                }
+                            }
+                            else
+                            {
+                                gpuBusySince = DateTime.MinValue;
+                            }
+
+                            bool isMusic = false;
+                            if (!isOff)
+                            {
+                                audio.Update();
+                                if (audio.PeakLevel > 0.001f) lastAudioActive = now;
+                                bool soundActive = audio.PeakLevel > 0.001f || (now - lastAudioActive).TotalSeconds < 0.8;
+                                isMusic = soundActive && (media.IsPlaying || !string.IsNullOrWhiteSpace(media.Title));
+                            }
+
+                            ScreenMode activeMode = lastRenderedMode ?? ScreenMode.Dashboard;
+                            if (!isOff)
+                            {
+                                if (cfg.Mode == "gaming") activeMode = ScreenMode.Gaming;
+                                else if (cfg.Mode == "music") activeMode = ScreenMode.Music;
+                                else if (cfg.Mode == "dashboard") activeMode = ScreenMode.Dashboard;
+                                else
+                                {
+                                    if (isGaming) activeMode = ScreenMode.Gaming;
+                                    else if (isMusic) activeMode = ScreenMode.Music;
+                                    else activeMode = ScreenMode.Dashboard;
+                                }
+                            }
+
+                            if (activeMode != currentActiveMode)
+                            {
+                                currentActiveMode = activeMode;
+                                trofeoWakeEvent.Set();
+                            }
+
+                            if (reconnectRequested && driver.IsConnected)
+                            {
+                                driver.Disconnect(false);
+                            }
+
+                            if (!driver.IsConnected)
+                            {
+                                lovingStatusText = "Connecting...";
+                                if (!driver.Connect(cfg.Port))
+                                {
+                                    lovingStatusText = driver.LastError ?? "Not connected";
+                                    UpdateSnapshot(sensors, media, isOff);
+                                    wakeEvent.WaitOne(1000);
+                                    continue;
+                                }
+                            }
+
+                            lovingStatusText = isOff
+                                ? string.Format("{0} ({1}x{2}) · {3}", driver.PortName, driver.Width, driver.Height,
+                                    manualScreenOff ? "Screen Off" : "Monitor Sleep")
+                                : string.Format("{0} ({1}x{2}) · {3}", driver.PortName, driver.Width, driver.Height,
+                                    activeMode == ScreenMode.Gaming ? "Gaming Telemetry" :
+                                    (activeMode == ScreenMode.Music ? "Music + Visualizer" : "System Dashboard"));
+
+                            UpdateSnapshot(sensors, media, isOff);
+
+                            int rot = cfg.Rotate >= 0 ? cfg.Rotate : driver.DefaultRotate;
+                            bool stateChanged = (lastOffState.HasValue && isOff != lastOffState.Value) ||
+                                                (!isOff && lastRenderedMode.HasValue && activeMode != lastRenderedMode.Value);
+                            if (stateChanged && lastSentFrame != null)
+                            {
+                                if (fadeFromFrame != null) fadeFromFrame.Dispose();
+                                fadeFromFrame = lastSentFrame;
+                                lastSentFrame = null;
+                                fadeStartUtc = DateTime.UtcNow;
+                            }
+
+                            if (blackFrame == null || blackFrame.Width != driver.Width || blackFrame.Height != driver.Height)
+                            {
+                                if (blackFrame != null) blackFrame.Dispose();
+                                blackFrame = new Bitmap(driver.Width, driver.Height, PixelFormat.Format24bppRgb);
+                                using (var bg = Graphics.FromImage(blackFrame)) bg.Clear(Color.Black);
+                            }
+
+                            Bitmap finalFrame = isOff
+                                ? new Bitmap(blackFrame)
+                                : Renderer.RenderFrame(driver.Width, driver.Height, cfg, sensors, media, audio, activeMode);
+                            try
+                            {
+                                if (fadeFromFrame != null)
+                                {
+                                    double elapsedMs = (DateTime.UtcNow - fadeStartUtc).TotalMilliseconds;
+                                    if (elapsedMs >= FadeDurationMs)
+                                    {
+                                        fadeFromFrame.Dispose();
+                                        fadeFromFrame = null;
+                                    }
+                                    else
+                                    {
+                                        float t = (float)Math.Max(0.0, Math.Min(1.0, elapsedMs / FadeDurationMs));
+                                        Bitmap blended = Renderer.BlendFrames(fadeFromFrame, finalFrame, t);
+                                        finalFrame.Dispose();
+                                        finalFrame = blended;
+                                    }
+                                }
+
+                                driver.SendFrame(finalFrame, rot);
+                                if (lastSentFrame != null) lastSentFrame.Dispose();
+                                lastSentFrame = finalFrame;
+                                finalFrame = null;
+                                lastOffState = isOff;
+                                if (!isOff) lastRenderedMode = activeMode;
+                            }
+                            finally
+                            {
+                                if (finalFrame != null) finalFrame.Dispose();
+                            }
+
+                            if ((now - lastStatusFile).TotalSeconds >= 3.0)
+                            {
+                                lastStatusFile = now;
+                                try
+                                {
+                                    string stText = string.Format(CultureInfo.InvariantCulture,
+                                        "updated={0}\nmode={1}\ntrofeo={2}\nlovingcool={3}\npawnio={4}\ncpu_load={5:0.0}\ncpu_temp={6:0.0}\ncpu_power={7:0.0}\ncpu_ghz={8:0.00}\ngpu_name={9}\ngpu_load={10:0.0}\ngpu_temp={11:0.0}\ngpu_power={12:0.0}\nfps={13:0}\n",
+                                        DateTime.Now.ToString("s"), isOff ? "ScreenOff" : activeMode.ToString(),
+                                        trofeoStatusText, lovingStatusText, sensors.PawnStatus,
+                                        sensors.CpuLoad, sensors.CpuTemp, sensors.CpuPower, sensors.CpuGhz,
+                                        sensors.GpuName, sensors.GpuLoad, sensors.GpuTemp, sensors.GpuPower, sensors.GameFps);
+                                    File.WriteAllText(AppPaths.StatusPath, stText);
+                                }
+                                catch { }
+                            }
+
+                            int targetFps = fadeFromFrame != null
+                                ? Math.Max(25, cfg.ActiveFps)
+                                : (isOff ? 1 : (activeMode != ScreenMode.Dashboard ? Math.Max(20, cfg.ActiveFps) : Math.Max(8, cfg.IdleFps)));
+                            int frameMs = 1000 / Math.Max(1, targetFps);
+                            int sleep = frameMs - (int)sw.ElapsedMilliseconds;
+                            if (sleep > 5) wakeEvent.WaitOne(sleep);
+                        }
+                        catch (Exception ex)
+                        {
+                            lovingStatusText = "Error: " + ex.Message;
+                            driver.Disconnect(false);
+                            wakeEvent.WaitOne(2000);
+                        }
+                    }
+                }
+                finally
+                {
+                    lock (sharedStateLock)
+                    {
+                        sharedSensors = null;
+                        sharedMedia = null;
+                        sharedAudio = null;
+                    }
+                    if (blackFrame != null) blackFrame.Dispose();
+                    if (lastSentFrame != null) lastSentFrame.Dispose();
+                    if (fadeFromFrame != null) fadeFromFrame.Dispose();
+                }
+            }
+        }
+
+        void UpdateSnapshot(HardwareSensors s, MediaReader m, bool isOff)
+        {
+            string mediaLine = !string.IsNullOrEmpty(m.Title)
+                ? (m.IsPlaying ? "Playing: " : "Paused: ") + m.Title + (string.IsNullOrEmpty(m.Artist) ? "" : " - " + m.Artist)
+                : "None";
+            string wt, wc, wd;
+            s.Weather.GetSnapshot(out wt, out wc, out wd);
+
+            var next = new TelemetrySnapshot
+            {
+                MasterStatus = isOff ? (manualScreenOff ? "Manual Screen Off" : "Monitor Sleep Synced") : "Active (" + cfg.Mode.ToUpperInvariant() + ")",
+                TrofeoStatus = trofeoStatusText,
+                LovingcoolStatus = lovingStatusText,
+                CpuName = s.CpuName,
+                CpuShortName = s.CpuShortName,
+                CpuLoad = s.CpuLoad,
+                CpuTemp = s.CpuTemp,
+                CpuPower = s.CpuPower,
+                CpuGhz = s.CpuGhz,
+                GpuName = s.GpuName,
+                GpuShortName = s.GpuShortName,
+                GpuLoad = s.GpuLoad,
+                WallpaperGpuLoad = s.WallpaperGpuLoad,
+                EffectiveGpuLoad = s.EffectiveGameGpuLoad,
+                GpuTemp = s.GpuTemp,
+                GpuHotspot = s.GpuHotspot,
+                GpuClockMHz = s.GpuClockMHz,
+                GpuPower = s.GpuPower,
+                RamUsedGb = s.RamUsedGb,
+                RamTotalGb = s.RamTotalGb,
+                RamPercent = s.RamPercent,
+                NetDownKbps = s.NetDownKbps,
+                NetUpKbps = s.NetUpKbps,
+                DiskReadMbps = s.DiskReadMbps,
+                DiskWriteMbps = s.DiskWriteMbps,
+                WeatherSummary = wt + " " + wc,
+                GameFps = s.GameFps,
+                GameTitle = s.GameTitle,
+                IsGameActive = s.IsGameProcessActive,
+                MediaSummary = mediaLine,
+                PawnStatus = s.PawnStatus,
+                UpdatedAt = DateTime.Now
+            };
+            lock (snapLock) latestSnap = next;
+        }
+
+        public void Dispose()
+        {
+            stopping = true;
+            manualScreenOff = false;
+            wakeEvent.Set();
+            trofeoWakeEvent.Set();
+            if (uiTimer != null) uiTimer.Dispose();
+            if (controlForm != null && !controlForm.IsDisposed) controlForm.Dispose();
+            if (powerWatcher != null) powerWatcher.Dispose();
+            if (showUiEvent != null) showUiEvent.Dispose();
+            if (tray != null) tray.Dispose();
+            if (trayIcon != null) trayIcon.Dispose();
+            wakeEvent.Dispose();
+            trofeoWakeEvent.Dispose();
+        }
+    }
+
+    sealed class CyanDarkColorTable : ProfessionalColorTable
+    {
+        public override Color MenuItemSelected { get { return Color.FromArgb(14, 62, 78); } }
+        public override Color MenuItemSelectedGradientBegin { get { return Color.FromArgb(14, 62, 78); } }
+        public override Color MenuItemSelectedGradientEnd { get { return Color.FromArgb(10, 44, 58); } }
+        public override Color MenuItemBorder { get { return Color.FromArgb(0, 220, 220); } }
+        public override Color ToolStripDropDownBackground { get { return Color.FromArgb(6, 18, 26); } }
+        public override Color ImageMarginGradientBegin { get { return Color.FromArgb(6, 18, 26); } }
+        public override Color ImageMarginGradientMiddle { get { return Color.FromArgb(6, 18, 26); } }
+        public override Color ImageMarginGradientEnd { get { return Color.FromArgb(6, 18, 26); } }
+        public override Color MenuBorder { get { return Color.FromArgb(0, 170, 190); } }
+        public override Color SeparatorDark { get { return Color.FromArgb(14, 70, 86); } }
+    }
+
+    sealed class ControlCenterForm : Form
+    {
+        static readonly Color BgDark = Color.FromArgb(4, 12, 18);
+        static readonly Color CardBg = Color.FromArgb(9, 24, 34);
+        static readonly Color CardBorder = Color.FromArgb(16, 88, 108);
+        static readonly Color Cyan = Color.FromArgb(0, 255, 255);
+        static readonly Color Ice = Color.FromArgb(228, 252, 255);
+        static readonly Color DimText = Color.FromArgb(132, 188, 200);
+
+        readonly TrayApp app;
+        readonly System.Windows.Forms.Timer refreshTimer;
+        readonly Label lblHeaderBadge;
+        readonly Label lblTrofeoInfo;
+        readonly Label lblLovingInfo;
+        readonly Label lblTelemetry;
+        readonly Label lblBrightnessVal;
+        readonly TrackBar trkBrightness;
+        readonly ComboBox cmbTrofeoRotate;
+        readonly ComboBox cmbRotate;
+        readonly NumericUpDown numIdleFps;
+        readonly NumericUpDown numActiveFps;
+        readonly TextBox txtWeatherCity;
+        readonly CheckBox chkSleepSync;
+        readonly Button[] modeButtons = new Button[5];
+        readonly string[] modeKeys = { "auto", "dashboard", "music", "gaming", "off" };
+        bool allowRealClose;
+        bool suppressEvents;
+        bool draggingBrightness;
+
+        public ControlCenterForm(TrayApp app)
+        {
+            this.app = app;
+            Text = "KuroHUD — Control Center";
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            Size = new Size(740, 645);
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            AutoScaleMode = AutoScaleMode.None;
+            DoubleBuffered = true;
+            BackColor = BgDark;
+            ForeColor = Ice;
+            Font = new Font("Segoe UI", 9.5f);
+
+            AddLabel(this, "KUROHUD CONTROL CENTER", 14f, FontStyle.Bold, Cyan, 18, 14, 460, 28);
+            AddLabel(this, "Native Dual-Display Engine · Thermalright 1920\u00d7462 WinUSB · Lovingcool 480\u00d7480 Serial", 8.5f, FontStyle.Regular, DimText, 19, 42, 500, 18);
+            lblHeaderBadge = AddLabel(this, "ACTIVE", 9f, FontStyle.Bold, BgDark, 520, 18, 196, 28);
+            lblHeaderBadge.BackColor = Cyan;
+            lblHeaderBadge.TextAlign = ContentAlignment.MiddleCenter;
+
+            var cardTrofeo = AddCard(18, 70, 344, 112, "THERMALRIGHT TROFEO · 1920\u00d7462 WINUSB");
+            lblTrofeoInfo = AddLabel(cardTrofeo, "Starting...", 9f, FontStyle.Regular, Ice, 12, 30, 320, 74);
+
+            var cardLoving = AddCard(376, 70, 344, 112, "LOVINGCOOL AIO · 480\u00d7480 SERIAL");
+            lblLovingInfo = AddLabel(cardLoving, "Starting...", 9f, FontStyle.Regular, Ice, 12, 30, 320, 74);
+
+            var cardTel = AddCard(18, 192, 702, 112, "LIVE HARDWARE TELEMETRY");
+            lblTelemetry = AddLabel(cardTel, "Sampling sensors...", 9f, FontStyle.Regular, Ice, 12, 30, 678, 74);
+
+            var cardMode = AddCard(18, 314, 702, 74, "MASTER MODE (SYNCHRONIZED ACROSS BOTH SCREENS)");
+            string[] labels = { "Auto Switch", "Dashboard", "Music + Vis", "Gaming Tele", "Screen Off" };
+            for (int i = 0; i < 5; i++)
+            {
+                string key = modeKeys[i];
+                var b = MakeButton(labels[i], 12 + i * 136, 30, 128, 32, (s, e) =>
+                {
+                    if (key == "off") app.SetManualScreenOff(true);
+                    else app.SetMasterMode(key);
+                    RefreshUi();
+                });
+                cardMode.Controls.Add(b);
+                modeButtons[i] = b;
+            }
+
+            var cardCfg = AddCard(18, 398, 702, 158, "DISPLAY & ENGINE SETTINGS");
+            AddLabel(cardCfg, "Trofeo Rotation", 9f, FontStyle.Regular, DimText, 12, 32, 136, 22);
+            cmbTrofeoRotate = new ComboBox
+            {
+                Location = new Point(150, 30),
+                Size = new Size(185, 25),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = BgDark,
+                ForeColor = Ice,
+                FlatStyle = FlatStyle.Flat
+            };
+            cmbTrofeoRotate.Items.AddRange(new object[] { "180\u00b0 (Standard)", "0\u00b0 (Inverted)" });
+            cmbTrofeoRotate.SelectedIndexChanged += (s, e) =>
+            {
+                if (!suppressEvents) app.SetTrofeoRotate(cmbTrofeoRotate.SelectedIndex == 1 ? 0 : 180);
+            };
+            cardCfg.Controls.Add(cmbTrofeoRotate);
+
+            AddLabel(cardCfg, "Lovingcool Rotate", 9f, FontStyle.Regular, DimText, 360, 32, 130, 22);
+            cmbRotate = new ComboBox
+            {
+                Location = new Point(492, 30),
+                Size = new Size(192, 25),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = BgDark,
+                ForeColor = Ice,
+                FlatStyle = FlatStyle.Flat
+            };
+            cmbRotate.Items.AddRange(new object[] { "Auto (Device Default)", "0\u00b0", "90\u00b0", "180\u00b0", "270\u00b0" });
+            cmbRotate.SelectedIndexChanged += (s, e) =>
+            {
+                if (suppressEvents) return;
+                int[] rots = { -1, 0, 90, 180, 270 };
+                if (cmbRotate.SelectedIndex >= 0 && cmbRotate.SelectedIndex < rots.Length)
+                    app.SetRotate(rots[cmbRotate.SelectedIndex]);
+            };
+            cardCfg.Controls.Add(cmbRotate);
+
+            AddLabel(cardCfg, "Master Brightness", 9f, FontStyle.Regular, DimText, 12, 66, 136, 22);
+            trkBrightness = new TrackBar
+            {
+                Location = new Point(146, 62),
+                Size = new Size(146, 30),
+                Minimum = 10,
+                Maximum = 100,
+                TickFrequency = 10,
+                SmallChange = 5,
+                LargeChange = 10,
+                BackColor = CardBg
+            };
+            lblBrightnessVal = AddLabel(cardCfg, "100%", 9.5f, FontStyle.Bold, Cyan, 294, 65, 48, 22);
+            trkBrightness.MouseDown += (s, e) => { draggingBrightness = true; };
+            trkBrightness.MouseUp += (s, e) => { draggingBrightness = false; app.SetMasterBrightness(trkBrightness.Value); };
+            trkBrightness.Scroll += (s, e) =>
+            {
+                lblBrightnessVal.Text = trkBrightness.Value + "%";
+                if (!draggingBrightness) app.SetMasterBrightness(trkBrightness.Value);
+            };
+            cardCfg.Controls.Add(trkBrightness);
+
+            AddLabel(cardCfg, "Synced FPS", 9f, FontStyle.Regular, DimText, 360, 66, 80, 22);
+            AddLabel(cardCfg, "Idle", 8.5f, FontStyle.Regular, DimText, 442, 67, 28, 20);
+            numIdleFps = MakeNumeric(470, 64, 52, 1, 30);
+            AddLabel(cardCfg, "Active", 8.5f, FontStyle.Regular, DimText, 528, 67, 42, 20);
+            numActiveFps = MakeNumeric(572, 64, 52, 5, 30);
+            var btnApplyFps = MakeButton("Apply", 630, 63, 56, 25, (s, e) =>
+            {
+                app.SetSyncedFps((int)numIdleFps.Value, (int)numActiveFps.Value);
+                RefreshUi();
+            });
+            cardCfg.Controls.Add(numIdleFps);
+            cardCfg.Controls.Add(numActiveFps);
+            cardCfg.Controls.Add(btnApplyFps);
+
+            AddLabel(cardCfg, "Weather City", 9f, FontStyle.Regular, DimText, 12, 100, 136, 22);
+            txtWeatherCity = new TextBox
+            {
+                Location = new Point(150, 98),
+                Size = new Size(125, 24),
+                BackColor = BgDark,
+                ForeColor = Ice,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+            var btnSetCity = MakeButton("Save", 280, 97, 56, 25, (s, e) =>
+            {
+                app.SetWeatherCity(txtWeatherCity.Text);
+                RefreshUi();
+            });
+            cardCfg.Controls.Add(txtWeatherCity);
+            cardCfg.Controls.Add(btnSetCity);
+
+            chkSleepSync = new CheckBox
+            {
+                Text = "Auto turn off both displays when main monitor turns off (Twinkle Tray / Sleep)",
+                Location = new Point(14, 128),
+                Size = new Size(660, 24),
+                ForeColor = Ice,
+                BackColor = CardBg,
+                FlatStyle = FlatStyle.Flat
+            };
+            chkSleepSync.CheckedChanged += (s, e) =>
+            {
+                if (!suppressEvents) app.SetSyncMonitorSleep(chkSleepSync.Checked);
+            };
+            cardCfg.Controls.Add(chkSleepSync);
+
+            Controls.Add(MakeButton("Reconnect Displays", 18, 566, 152, 32, (s, e) => { app.RequestReconnect(); RefreshUi(); }));
+            Controls.Add(MakeButton("Open KuroHUD Folder", 178, 566, 156, 32, (s, e) =>
+            {
+                try { Process.Start("explorer.exe", "\"" + AppPaths.AppDir + "\""); } catch { }
+            }));
+            Controls.Add(MakeButton("Hide to Tray", 482, 566, 120, 32, (s, e) => Hide()));
+            var btnExit = MakeButton("Exit All", 610, 566, 110, 32, (s, e) => app.ExitAll());
+            btnExit.ForeColor = Color.FromArgb(255, 130, 140);
+            Controls.Add(btnExit);
+
+            refreshTimer = new System.Windows.Forms.Timer { Interval = 500 };
+            refreshTimer.Tick += (s, e) => { if (Visible) RefreshUi(); };
+            VisibleChanged += (s, e) =>
+            {
+                if (Visible) { refreshTimer.Start(); RefreshUi(); }
+                else refreshTimer.Stop();
+            };
+            FormClosing += (s, e) =>
+            {
+                if (!allowRealClose && e.CloseReason == CloseReason.UserClosing)
+                {
+                    e.Cancel = true;
+                    Hide();
+                }
+            };
+        }
+
+        public void ForceClose()
+        {
+            allowRealClose = true;
+            try { refreshTimer.Stop(); Close(); } catch { }
+        }
+
+        public void RefreshUi()
+        {
+            TelemetrySnapshot snap = app.GetSnapshot();
+            bool effOff = app.IsEffectiveOff;
+            lblHeaderBadge.Text = snap.MasterStatus.ToUpperInvariant();
+            lblHeaderBadge.BackColor = effOff ? Color.FromArgb(120, 48, 60) : Cyan;
+            lblHeaderBadge.ForeColor = effOff ? Ice : BgDark;
+
+            lblTrofeoInfo.Text = string.Format(
+                "Status: {0}\nRotation: {1}\u00b0   |   Brightness: {2}%\nFPS Target: {3} idle / {4} active\nWeather: {5}",
+                snap.TrofeoStatus, app.cfg.TrofeoRotate, app.cfg.Brightness,
+                app.cfg.IdleFps, app.cfg.ActiveFps, snap.WeatherSummary);
+
+            lblLovingInfo.Text = string.Format(
+                "Status: {0}\nRotation: {1}   |   Brightness: {2}%\nFPS Target: {3} idle / {4} active\nPawnIO Driver: {5}",
+                snap.LovingcoolStatus,
+                app.cfg.Rotate < 0 ? "Auto" : (app.cfg.Rotate + "\u00b0"),
+                app.cfg.Brightness, app.cfg.IdleFps, app.cfg.ActiveFps,
+                string.IsNullOrEmpty(snap.PawnStatus) ? "N/A" : snap.PawnStatus);
+
+            string gpuExtra = snap.GpuHotspot > 0
+                ? string.Format("HS {0:0}\u00b0C", snap.GpuHotspot)
+                : string.Format("{0:0} MHz", snap.GpuClockMHz);
+
+            lblTelemetry.Text = string.Format(
+                "CPU ({0}): {1:0}%  ·  {2:0.0}\u00b0C  ·  {3:0.0}W  ·  {4:0.00} GHz\n" +
+                "GPU ({5}): {6:0}% (Game {7:0}%)  ·  {8:0}\u00b0C  ·  {9}  ·  {10:0}W\n" +
+                "RAM: {11:0.0}/{12:0.0} GB ({13:0}%)  ·  NET: {14:0}/{15:0} KB/s  ·  Game: {16}  ·  Media: {17}",
+                snap.CpuShortName, snap.CpuLoad, snap.CpuTemp, snap.CpuPower, snap.CpuGhz,
+                snap.GpuShortName, snap.GpuLoad, snap.EffectiveGpuLoad, snap.GpuTemp, gpuExtra, snap.GpuPower,
+                snap.RamUsedGb, snap.RamTotalGb, snap.RamPercent, snap.NetDownKbps, snap.NetUpKbps,
+                snap.IsGameActive ? snap.GameTitle : "None", snap.MediaSummary);
+
+            string activeKey = app.IsManualScreenOff ? "off" : app.cfg.Mode;
+            for (int i = 0; i < modeButtons.Length; i++)
+            {
+                bool on = string.Equals(modeKeys[i], activeKey, StringComparison.OrdinalIgnoreCase);
+                modeButtons[i].BackColor = on ? Cyan : Color.FromArgb(11, 34, 48);
+                modeButtons[i].ForeColor = on ? BgDark : Ice;
+            }
+
+            suppressEvents = true;
+            try
+            {
+                if (!cmbTrofeoRotate.Focused)
+                    cmbTrofeoRotate.SelectedIndex = app.cfg.TrofeoRotate == 0 ? 1 : 0;
+                if (!cmbRotate.Focused)
+                {
+                    int[] rots = { -1, 0, 90, 180, 270 };
+                    int rIdx = Array.IndexOf(rots, app.cfg.Rotate);
+                    if (rIdx >= 0 && cmbRotate.SelectedIndex != rIdx) cmbRotate.SelectedIndex = rIdx;
+                }
+                if (!draggingBrightness && trkBrightness.Value != app.cfg.Brightness)
+                {
+                    trkBrightness.Value = Math.Max(10, Math.Min(100, app.cfg.Brightness));
+                    lblBrightnessVal.Text = trkBrightness.Value + "%";
+                }
+                if (!numIdleFps.Focused) numIdleFps.Value = Math.Max(1, Math.Min(30, app.cfg.IdleFps));
+                if (!numActiveFps.Focused) numActiveFps.Value = Math.Max(5, Math.Min(30, app.cfg.ActiveFps));
+                if (!txtWeatherCity.Focused && txtWeatherCity.Text != app.cfg.WeatherCity) txtWeatherCity.Text = app.cfg.WeatherCity;
+                chkSleepSync.Checked = app.cfg.SyncMonitorSleep;
+            }
+            finally { suppressEvents = false; }
+        }
+
+        Panel AddCard(int x, int y, int w, int h, string heading)
+        {
+            var p = new Panel { Location = new Point(x, y), Size = new Size(w, h), BackColor = CardBg };
+            p.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(CardBorder, 1f))
+                    e.Graphics.DrawRectangle(pen, 0, 0, p.Width - 1, p.Height - 1);
+            };
+            AddLabel(p, heading, 8.5f, FontStyle.Bold, Cyan, 12, 8, w - 24, 18);
+            Controls.Add(p);
+            return p;
+        }
+
+        static Label AddLabel(Control parent, string text, float size, FontStyle style, Color color, int x, int y, int w, int h)
+        {
+            var l = new Label
+            {
+                Text = text,
+                Font = new Font("Segoe UI", size, style),
+                ForeColor = color,
+                Location = new Point(x, y),
+                Size = new Size(w, h)
+            };
+            parent.Controls.Add(l);
+            return l;
+        }
+
+        static Button MakeButton(string text, int x, int y, int w, int h, EventHandler onClick)
+        {
+            var b = new Button
+            {
+                Text = text,
+                Location = new Point(x, y),
+                Size = new Size(w, h),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(11, 34, 48),
+                ForeColor = Ice,
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            b.FlatAppearance.BorderColor = CardBorder;
+            b.FlatAppearance.BorderSize = 1;
+            b.Click += onClick;
+            return b;
+        }
+
+        static NumericUpDown MakeNumeric(int x, int y, int w, int min, int max)
+        {
+            return new NumericUpDown
+            {
+                Location = new Point(x, y),
+                Size = new Size(w, 24),
+                Minimum = min,
+                Maximum = max,
+                BackColor = BgDark,
+                ForeColor = Ice,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+        }
+    }
+
 
     static class SapphireGpuRgbController
     {
@@ -605,708 +2384,6 @@ namespace LovingcoolLcd
         }
     }
 
-    sealed class TrofeoCoreManager : IDisposable
-    {
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
-        static extern IntPtr CreateJobObject(IntPtr lpJobAttributes, string lpName);
-        [DllImport("kernel32.dll")]
-        static extern bool SetInformationJobObject(IntPtr hJob, int JobObjectInfoClass, IntPtr lpJobObjectInfo, uint cbJobObjectInfoLength);
-        [DllImport("kernel32.dll", SetLastError = true)]
-        static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        static extern IntPtr CreateFileW(string lpFileName, uint dwDesiredAccess, uint dwShareMode, IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
-        [DllImport("kernel32.dll", SetLastError = true)]
-        static extern bool DeviceIoControl(IntPtr hDevice, uint dwIoControlCode, ref USB_CYCLE_PORT_PARAMS lpInBuffer, uint nInBufferSize, ref USB_CYCLE_PORT_PARAMS lpOutBuffer, uint nOutBufferSize, out uint lpBytesReturned, IntPtr lpOverlapped);
-        [DllImport("kernel32.dll")]
-        static extern bool CloseHandle(IntPtr hObject);
-        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
-        static extern uint CM_Locate_DevNodeW(out uint pdnDevInst, string pDeviceID, uint ulFlags);
-        [DllImport("cfgmgr32.dll")]
-        static extern uint CM_Get_Parent(out uint pdnDevInst, uint dnDevInst, uint ulFlags);
-        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
-        static extern uint CM_Get_Device_IDW(uint dnDevInst, StringBuilder Buffer, int BufferLen, uint ulFlags);
-
-        [StructLayout(LayoutKind.Sequential)]
-        struct USB_CYCLE_PORT_PARAMS
-        {
-            public uint ConnectionIndex;
-            public uint StatusReturned;
-        }
-
-        readonly string[] extraArgs;
-        readonly Func<int> getIdleFps;
-        readonly Func<int> getActiveFps;
-        readonly AutoResetEvent restartSignal = new AutoResetEvent(false);
-        readonly object procLock = new object();
-        readonly object logLock = new object();
-        readonly IntPtr job;
-        Thread supThread;
-        Process currentProc;
-        volatile bool stopping;
-        volatile bool manualRestartRequested;
-        public volatile int CorePid;
-        public volatile bool CoreRunning;
-        public DateTime CoreStartedUtc = DateTime.MinValue;
-        public string LastNote = "Starting...";
-
-        public TrofeoCoreManager(string[] passthroughArgs, Func<int> idleFpsFn, Func<int> activeFpsFn)
-        {
-            extraArgs = passthroughArgs ?? new string[0];
-            getIdleFps = idleFpsFn;
-            getActiveFps = activeFpsFn;
-            job = CreateKillOnCloseJob();
-        }
-
-        static IntPtr CreateKillOnCloseJob()
-        {
-            IntPtr h = CreateJobObject(IntPtr.Zero, null);
-            if (h == IntPtr.Zero) return IntPtr.Zero;
-            IntPtr info = Marshal.AllocHGlobal(144);
-            for (int i = 0; i < 144; i++) Marshal.WriteByte(info, i, 0);
-            Marshal.WriteInt32(info, 16, 0x00002000);
-            SetInformationJobObject(h, 9, info, 144);
-            Marshal.FreeHGlobal(info);
-            return h;
-        }
-
-        public void Log(string msg)
-        {
-            try
-            {
-                lock (logLock)
-                {
-                    string lp = AppPaths.LauncherLog;
-                    if (File.Exists(lp) && new FileInfo(lp).Length > 65536)
-                    {
-                        byte[] all = File.ReadAllBytes(lp);
-                        int start = Math.Max(0, all.Length - 32768);
-                        using (var fs = new FileStream(lp, FileMode.Create, FileAccess.Write, FileShare.Read))
-                            fs.Write(all, start, all.Length - start);
-                    }
-                    File.AppendAllText(lp, string.Format("[{0:yyyy-MM-dd HH:mm:ss}] {1}{2}", DateTime.Now, msg, Environment.NewLine), Encoding.UTF8);
-                }
-            }
-            catch { }
-        }
-
-        static double UptimeSeconds()
-        {
-            try
-            {
-                if (Stopwatch.IsHighResolution && Stopwatch.Frequency > 0)
-                    return (double)Stopwatch.GetTimestamp() / Stopwatch.Frequency;
-            }
-            catch { }
-            return (Environment.TickCount & 0x7FFFFFFF) / 1000.0;
-        }
-
-        public void Start()
-        {
-            if (supThread != null) return;
-            supThread = new Thread(Run) { IsBackground = true, Name = "TrofeoCoreSupervisor" };
-            supThread.Start();
-        }
-
-        public void RestartNow()
-        {
-            manualRestartRequested = true;
-            lock (procLock)
-            {
-                if (currentProc != null)
-                {
-                    try { if (!currentProc.HasExited) currentProc.Kill(); } catch { }
-                }
-            }
-            restartSignal.Set();
-        }
-
-        void Run()
-        {
-            string coreExe = AppPaths.TrofeoCoreExe;
-            if (!File.Exists(coreExe)) { LastNote = "trofeo_lcd_core.exe not found"; return; }
-
-            double up = UptimeSeconds();
-            if (up < 25.0)
-            {
-                int waitMs = Math.Min(12000, (int)((25.0 - up) * 1000.0));
-                if (waitMs > 500)
-                {
-                    Log("Early boot detected (" + up.ToString("0.0") + "s); delaying trofeo_lcd_core by " + (waitMs / 1000.0).ToString("0.0") + "s");
-                    LastNote = "Early boot settle...";
-                    restartSignal.WaitOne(waitMs);
-                }
-            }
-
-            int[] backoffs = { 3000, 5000, 8000, 12000, 15000 };
-            int failCount = 0;
-
-            while (!stopping)
-            {
-                manualRestartRequested = false;
-                var tail = new List<string>();
-                DateTime started = DateTime.UtcNow;
-                int exitCode = -1;
-                string argsStr = BuildArgs();
-
-                try
-                {
-                    var psi = new ProcessStartInfo
-                    {
-                        FileName = coreExe,
-                        Arguments = argsStr,
-                        WorkingDirectory = AppPaths.TrofeoDir,
-                        UseShellExecute = false,
-                        CreateNoWindow = true,
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true
-                    };
-                    using (var p = new Process { StartInfo = psi })
-                    {
-                        p.OutputDataReceived += (s, e) => AppendTail(tail, "[out] ", e.Data);
-                        p.ErrorDataReceived += (s, e) => AppendTail(tail, "[err] ", e.Data);
-                        if (p.Start())
-                        {
-                            lock (procLock) currentProc = p;
-                            CorePid = p.Id;
-                            CoreStartedUtc = DateTime.Now;
-                            CoreRunning = true;
-                            LastNote = "Running (PID " + p.Id + ")";
-                            if (job != IntPtr.Zero) { try { AssignProcessToJobObject(job, p.Handle); } catch { } }
-                            p.BeginOutputReadLine();
-                            p.BeginErrorReadLine();
-                            p.WaitForExit();
-                            exitCode = p.ExitCode;
-                            lock (procLock) currentProc = null;
-                            CoreRunning = false;
-                            CorePid = 0;
-                        }
-                    }
-                }
-                catch (Exception ex) { Log("trofeo_lcd_core start error: " + ex.Message); }
-
-                if (stopping) break;
-                if (manualRestartRequested) { failCount = 0; continue; }
-
-                double lived = (DateTime.UtcNow - started).TotalSeconds;
-                if (lived >= 30.0) failCount = 0;
-                int delayMs = backoffs[Math.Min(failCount, backoffs.Length - 1)];
-                failCount++;
-                string msgTail;
-                lock (tail) msgTail = string.Join(" | ", tail.ToArray());
-                LastNote = "Retry #" + failCount + " (code " + exitCode + ")";
-                Log("trofeo_lcd_core exited code=" + exitCode + " after " + lived.ToString("0.0") + "s. Retry #" + failCount + ". " + msgTail);
-                if (!stopping && failCount >= 3 && (msgTail.IndexOf("Operation timed out", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    msgTail.IndexOf("USB", StringComparison.OrdinalIgnoreCase) >= 0))
-                {
-                    TryResetTrofeoUsbDevice(failCount);
-                }
-                restartSignal.WaitOne(delayMs);
-            }
-        }
-
-        DateTime lastUsbResetUtc = DateTime.MinValue;
-
-        void TryResetTrofeoUsbDevice(int failCount)
-        {
-            if ((DateTime.UtcNow - lastUsbResetUtc).TotalSeconds < 120.0) return;
-            lastUsbResetUtc = DateTime.UtcNow;
-            bool cycled = false;
-            try
-            {
-                using (var rk = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\USB\VID_0416&PID_5408"))
-                {
-                    if (rk == null) return;
-                    foreach (string sub in rk.GetSubKeyNames())
-                    {
-                        string instId = @"USB\VID_0416&PID_5408\" + sub;
-                        // Try clean pnputil driver-stack restart first before hub port power cycle
-                        if (failCount <= 4)
-                        {
-                            var psi = new ProcessStartInfo
-                            {
-                                FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "pnputil.exe"),
-                                Arguments = "/restart-device \"" + instId + "\"",
-                                UseShellExecute = false,
-                                CreateNoWindow = true,
-                                RedirectStandardOutput = true,
-                                RedirectStandardError = true
-                            };
-                            using (var p = Process.Start(psi))
-                            {
-                                if (p != null)
-                                {
-                                    p.WaitForExit(5000);
-                                    if (p.ExitCode == 0)
-                                    {
-                                        Log("Reset stalled Thermalright USB endpoint via pnputil (" + instId + ")");
-                                        cycled = true;
-                                    }
-                                }
-                            }
-                        }
-
-                        int port = 0;
-                        using (var subKey = rk.OpenSubKey(sub))
-                        {
-                            if (subKey != null)
-                            {
-                                object addrObj = subKey.GetValue("Address");
-                                if (addrObj is int) port = (int)addrObj;
-                                else if (addrObj != null) int.TryParse(addrObj.ToString(), out port);
-                            }
-                        }
-
-                        uint devNode, parentNode;
-                        if (!cycled && port > 0 && CM_Locate_DevNodeW(out devNode, instId, 0) == 0 && CM_Get_Parent(out parentNode, devNode, 0) == 0)
-                        {
-                            var sbParent = new StringBuilder(512);
-                            if (CM_Get_Device_IDW(parentNode, sbParent, sbParent.Capacity, 0) == 0)
-                            {
-                                string hubSym = @"\\?\" + sbParent.ToString().Replace('\\', '#') + "#{f18a0e88-c30c-11d0-8815-00a0c906bed8}";
-                                IntPtr hHub = CreateFileW(hubSym, 0xC0000000u, 3u, IntPtr.Zero, 3u, 0u, IntPtr.Zero);
-                                if (hHub != IntPtr.Zero && hHub != new IntPtr(-1))
-                                {
-                                    try
-                                    {
-                                        var cp = new USB_CYCLE_PORT_PARAMS { ConnectionIndex = (uint)port, StatusReturned = 0 };
-                                        uint br;
-                                        if (DeviceIoControl(hHub, 0x00220444u, ref cp, 8u, ref cp, 8u, out br, IntPtr.Zero))
-                                        {
-                                            cycled = true;
-                                            Log("Cycled Thermalright USB hub port " + port + " (" + instId + ")");
-                                        }
-                                        else
-                                        {
-                                            Log("USB port cycle DeviceIoControl err=" + Marshal.GetLastWin32Error());
-                                        }
-                                    }
-                                    finally { CloseHandle(hHub); }
-                                }
-                            }
-                        }
-                    }
-                }
-                Thread.Sleep(cycled ? 4000 : 2000);
-            }
-            catch (Exception ex) { Log("USB auto-reset error: " + ex.Message); }
-        }
-
-        string BuildArgs()
-        {
-            var sb = new StringBuilder();
-            bool hasIdle = false, hasActive = false;
-            foreach (string a in extraArgs)
-            {
-                string low = a.ToLowerInvariant();
-                if (low == "--hide-console") continue;
-                if (low == "--idle-fps" || low.StartsWith("--idle-fps=")) hasIdle = true;
-                if (low == "--active-fps" || low.StartsWith("--active-fps=")) hasActive = true;
-                if (sb.Length > 0) sb.Append(' ');
-                sb.Append((a.Contains(" ") || a.Contains("\t")) ? "\"" + a.Replace("\"", "\\\"") + "\"" : a);
-            }
-            if (!hasIdle)
-            {
-                if (sb.Length > 0) sb.Append(' ');
-                sb.Append("--idle-fps ").Append(Math.Max(1, getIdleFps()));
-            }
-            if (!hasActive)
-            {
-                if (sb.Length > 0) sb.Append(' ');
-                sb.Append("--active-fps ").Append(Math.Max(5, getActiveFps()));
-            }
-            return sb.ToString();
-        }
-
-        static void AppendTail(List<string> tail, string prefix, string line)
-        {
-            if (string.IsNullOrEmpty(line)) return;
-            lock (tail)
-            {
-                tail.Add(prefix + line);
-                if (tail.Count > 25) tail.RemoveAt(0);
-            }
-        }
-
-        public void Dispose()
-        {
-            stopping = true;
-            restartSignal.Set();
-            lock (procLock)
-            {
-                if (currentProc != null)
-                {
-                    try { if (!currentProc.HasExited) currentProc.Kill(); } catch { }
-                }
-            }
-        }
-    }
-
-    static class Program
-    {
-        [DllImport("kernel32.dll")]
-        static extern bool FreeConsole();
-
-        static void KillProcessByName(string name)
-        {
-            int selfPid = Process.GetCurrentProcess().Id;
-            try
-            {
-                foreach (Process old in Process.GetProcessesByName(name))
-                {
-                    using (old)
-                    {
-                        if (old.Id == selfPid) continue;
-                        try { old.Kill(); old.WaitForExit(1500); } catch { }
-                    }
-                }
-            }
-            catch { }
-        }
-
-        static int ForwardToTrofeoCore(string[] args)
-        {
-            if (!File.Exists(AppPaths.TrofeoCoreExe)) return 1;
-            var sb = new StringBuilder();
-            foreach (string a in args)
-            {
-                if (sb.Length > 0) sb.Append(' ');
-                sb.Append((a.Contains(" ") || a.Contains("\t")) ? "\"" + a.Replace("\"", "\\\"") + "\"" : a);
-            }
-            var psi = new ProcessStartInfo
-            {
-                FileName = AppPaths.TrofeoCoreExe,
-                Arguments = sb.ToString(),
-                WorkingDirectory = AppPaths.TrofeoDir,
-                UseShellExecute = false
-            };
-            using (Process p = Process.Start(psi))
-            {
-                if (p == null) return 1;
-                p.WaitForExit();
-                return p.ExitCode;
-            }
-        }
-
-        [STAThread]
-        static int Main(string[] args)
-        {
-            string previewPng = null;
-            string previewState = "idle";
-            bool diag = false;
-            bool trofeoPassthrough = false;
-            bool openUi = false;
-
-            for (int i = 0; i < args.Length; i++)
-            {
-                string a = args[i].ToLowerInvariant();
-                if (a == "--lovingcool-preview-png" && i + 1 < args.Length) previewPng = args[++i];
-                else if (a == "--preview-state" && i + 1 < args.Length) previewState = args[++i].ToLowerInvariant();
-                else if (a == "--lovingcool-diag" || a == "--dual-diag") diag = true;
-                else if (a == "--ui") openUi = true;
-                else if (a == "--preview-png" || a == "--diag" || a == "--fps-diag" ||
-                         a == "--lhm-list" || a == "--lcd-test" || a == "--layout" ||
-                         a == "-h" || a == "--help" || a == "-v" || a == "--version")
-                {
-                    trofeoPassthrough = true;
-                }
-            }
-
-            if (trofeoPassthrough) return ForwardToTrofeoCore(args);
-
-            Config cfg = Config.Load(AppPaths.LovingcoolConf);
-
-            if (diag)
-            {
-                var diagThread = new Thread(() => RunDiag(cfg));
-                diagThread.SetApartmentState(ApartmentState.MTA);
-                diagThread.Start();
-                diagThread.Join();
-                return 0;
-            }
-
-            if (previewPng != null)
-            {
-                int exitCode = 0;
-                var mta = new Thread(() =>
-                {
-                    try
-                    {
-                        using (var sensors = new HardwareSensors())
-                        using (var media = new MediaReader())
-                        using (var audio = new WasapiCava(64))
-                        {
-                            sensors.Update();
-                            media.Update();
-                            Thread.Sleep(150);
-                            sensors.Update();
-                            audio.Update();
-
-                            ScreenMode mode = ScreenMode.Dashboard;
-                            if (previewState == "music") mode = ScreenMode.Music;
-                            else if (previewState == "gaming") mode = ScreenMode.Gaming;
-
-                            // If preview runs non-elevated and PawnIO is restricted, read latest live readings from running elevated service
-                            if (sensors.CpuTemp <= 0f)
-                            {
-                                try
-                                {
-                                    string stPath = AppPaths.LovingcoolStatus;
-                                    if (!File.Exists(stPath)) stPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "lovingcool_status.txt");
-                                    if (File.Exists(stPath))
-                                    {
-                                        foreach (string ln in File.ReadAllLines(stPath))
-                                        {
-                                            string[] kv = ln.Split('=');
-                                            if (kv.Length == 2)
-                                            {
-                                                float f;
-                                                if (kv[0] == "cpu_temp" && float.TryParse(kv[1], NumberStyles.Float, CultureInfo.InvariantCulture, out f)) sensors.CpuTemp = f;
-                                                else if (kv[0] == "cpu_power" && float.TryParse(kv[1], NumberStyles.Float, CultureInfo.InvariantCulture, out f)) sensors.CpuPower = f;
-                                            }
-                                        }
-                                    }
-                                }
-                                catch { }
-                            }
-
-                            if (mode == ScreenMode.Music)
-                            {
-                                if (string.IsNullOrEmpty(media.Title))
-                                {
-                                    media.Title = "NEON HORIZON";
-                                    media.Artist = "THE MIDNIGHT DRIVERS";
-                                    media.Album = "ENDLESS SUMMER";
-                                    media.Position = TimeSpan.FromSeconds(83);
-                                    media.Duration = TimeSpan.FromSeconds(240);
-                                    media.IsPlaying = true;
-                                }
-                                if (audio.PeakLevel < 0.02f)
-                                {
-                                    audio.InjectDemoSpectrum();
-                                }
-                            }
-                            else if (mode == ScreenMode.Gaming)
-                            {
-                                sensors.InjectDemoGaming();
-                            }
-
-                            using (Bitmap bmp = Renderer.RenderFrame(480, 480, cfg, sensors, media, audio, mode))
-                            {
-                                bmp.Save(previewPng, ImageFormat.Png);
-                            }
-                        }
-                    }
-                    catch { exitCode = 1; }
-                });
-                mta.SetApartmentState(ApartmentState.MTA);
-                mta.Start();
-                mta.Join();
-                return exitCode;
-            }
-
-            bool createdNew = false;
-            Mutex mutex = null;
-            try
-            {
-                var sid = new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null);
-                var mSec = new MutexSecurity();
-                mSec.AddAccessRule(new MutexAccessRule(sid, MutexRights.FullControl, AccessControlType.Allow));
-                mutex = new Mutex(true, "Local\\CyanDualDisplay_Mutex", out createdNew, mSec);
-            }
-            catch (UnauthorizedAccessException)
-            {
-                createdNew = false;
-            }
-            try
-            {
-                if (!createdNew)
-                {
-                    try
-                    {
-                        using (var ev = EventWaitHandle.OpenExisting("Local\\CyanDualDisplay_ShowUi", EventWaitHandleRights.Modify | EventWaitHandleRights.Synchronize))
-                            ev.Set();
-                    }
-                    catch { }
-                    return 0;
-                }
-                bool isAdmin = false;
-                try
-                {
-                    var id = WindowsIdentity.GetCurrent();
-                    isAdmin = new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
-                }
-                catch { }
-                bool skipElevate = Array.Exists(args, a => string.Equals(a, "--no-elevate", StringComparison.OrdinalIgnoreCase));
-                if (!isAdmin && !skipElevate)
-                {
-                    if (mutex != null) { try { mutex.ReleaseMutex(); } catch { } mutex.Dispose(); mutex = null; }
-                    try
-                    {
-                        var psi = new ProcessStartInfo
-                        {
-                            FileName = Application.ExecutablePath,
-                            Arguments = string.Join(" ", Array.ConvertAll(args, a => a.IndexOf(' ') >= 0 ? "\"" + a + "\"" : a)),
-                            WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory,
-                            UseShellExecute = true,
-                            Verb = "runas"
-                        };
-                        Process.Start(psi);
-                        return 0;
-                    }
-                    catch { }
-                }
-                FreeConsole();
-                KillProcessByName("lovingcool_lcd");
-                KillProcessByName("trofeo_lcd");
-                KillProcessByName("trofeo_lcd_core");
-                Application.EnableVisualStyles();
-                Application.SetCompatibleTextRenderingDefault(false);
-                Application.ThreadException += (s, exArgs) =>
-                {
-                    try { File.AppendAllText(AppPaths.LauncherLog, "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] UI ThreadException: " + exArgs.Exception + Environment.NewLine); } catch { }
-                };
-                using (var app = new TrayApp(cfg, args, openUi))
-                {
-                    Application.Run();
-                }
-            }
-            finally
-            {
-                if (mutex != null) mutex.Dispose();
-            }
-            return 0;
-        }
-
-        static void RunDiag(Config cfg)
-        {
-            Console.WriteLine("=== KuroHUD Unified Diagnostics ===");
-            Console.WriteLine("Thermalright Dir: " + AppPaths.TrofeoDir);
-            Console.WriteLine("Thermalright Config: layout=" + TrofeoConfSync.GetActiveValue("layout", "default") +
-                " | brightness=" + TrofeoConfSync.GetActiveValue("brightness", "100") +
-                " | profile=" + TrofeoConfSync.GetActiveProfile());
-            Console.WriteLine("Lovingcool Config: " + cfg.ConfPath + " | mode=" + cfg.Mode + " | idle_fps=" + cfg.IdleFps + " | active_fps=" + cfg.ActiveFps + " | brightness=" + cfg.Brightness + " | sleep_sync=" + cfg.SyncMonitorSleep);
-            string port = SerialDriver.FindPort(cfg.Port);
-            Console.WriteLine("Detected Lovingcool Serial Port: " + (port ?? "NONE"));
-            using (var s = new HardwareSensors())
-            {
-                s.Update();
-                Thread.Sleep(250);
-                s.Update();
-                Console.WriteLine(string.Format("CPU: {0} | Load={1:0}% | Temp={2:0}C | Freq={3:0.00}GHz | PawnIO={4}", s.CpuName, s.CpuLoad, s.CpuTemp, s.CpuGhz, s.PawnStatus));
-                Console.WriteLine(string.Format("GPU: {0} | Load={1:0}% | Wallpaper={2:0}% | Effective={3:0}% | Temp={4:0}C | Hotspot={5:0}C | Power={6:0}W | FPS={7:0}",
-                    s.GpuName, s.GpuLoad, s.WallpaperGpuLoad, s.EffectiveGameGpuLoad, s.GpuTemp, s.GpuHotspot, s.GpuPower, s.GameFps));
-                Console.WriteLine(string.Format("RAM: {0:0.0} / {1:0.0} GB ({2:0}%)", s.RamUsedGb, s.RamTotalGb, s.RamPercent));
-                Console.WriteLine(string.Format("Foreground Game: IsGame={0} | Name='{1}'", s.IsForegroundGame, s.GameTitle));
-            }
-            using (var m = new MediaReader())
-            {
-                m.Update();
-                Console.WriteLine(string.Format("Media: Playing={0} | '{1}' - '{2}' ({3}) | Cover={4} | Err={5}",
-                    m.IsPlaying, m.Artist, m.Title, m.Album,
-                    m.CoverArt != null ? (m.CoverArt.Width + "x" + m.CoverArt.Height) : "null",
-                    m.LastThumbError ?? "none"));
-            }
-        }
-    }
-
-    class Config
-    {
-        public string Port = "auto";
-        public string Mode = "auto"; // auto | dashboard | music | gaming | off
-        public int Rotate = -1;      // -1 = auto from device angle, or 0, 90, 180, 270
-        public int ActiveFps = 25;
-        public int IdleFps = 15;
-        public Color ThemeColor = Color.FromArgb(0, 255, 255); // #00FFFF
-        public int Brightness = 100;
-        public bool GamingScreen = true;
-        public int GamingGpuPercent = 50;
-        public int GamingDelaySec = 1;
-        public int GamingHoldSec = 2;
-        public string ClockFormat = "12h";
-        public bool SyncMonitorSleep = true;
-        public string ConfPath;
-
-        public static Config Load(string path)
-        {
-            var c = new Config { ConfPath = path };
-            if (!File.Exists(path))
-            {
-                c.Save();
-                return c;
-            }
-            try
-            {
-                foreach (string raw in File.ReadAllLines(path))
-                {
-                    string line = raw.Trim();
-                    if (line.Length == 0 || line.StartsWith("#") || line.StartsWith(";")) continue;
-                    int eq = line.IndexOf('=');
-                    if (eq <= 0) continue;
-                    string k = line.Substring(0, eq).Trim().ToLowerInvariant();
-                    string v = line.Substring(eq + 1).Trim();
-                    int hash = v.IndexOf(" #");
-                    if (hash >= 0) v = v.Substring(0, hash).Trim();
-
-                    if (k == "port") c.Port = v;
-                    else if (k == "mode") c.Mode = v.ToLowerInvariant();
-                    else if (k == "rotate")
-                    {
-                        if (v.Equals("auto", StringComparison.OrdinalIgnoreCase)) c.Rotate = -1;
-                        else { int r; if (int.TryParse(v, out r)) c.Rotate = r; }
-                    }
-                    else if (k == "active_fps") { int f; if (int.TryParse(v, out f)) c.ActiveFps = Math.Max(5, Math.Min(30, f)); }
-                    else if (k == "idle_fps") { int f; if (int.TryParse(v, out f)) c.IdleFps = Math.Max(1, Math.Min(30, f)); }
-                    else if (k == "brightness") { int b; if (int.TryParse(v, out b)) c.Brightness = Math.Max(10, Math.Min(100, b)); }
-                    else if (k == "gaming_screen") c.GamingScreen = !v.Equals("false", StringComparison.OrdinalIgnoreCase) && v != "0";
-                    else if (k == "gaming_gpu_percent") { int g; if (int.TryParse(v, out g)) c.GamingGpuPercent = Math.Max(5, Math.Min(95, g)); }
-                    else if (k == "gaming_delay") { int d; if (int.TryParse(v, out d)) c.GamingDelaySec = Math.Max(0, Math.Min(60, d)); }
-                    else if (k == "gaming_hold") { int h; if (int.TryParse(v, out h)) c.GamingHoldSec = Math.Max(0, Math.Min(120, h)); }
-                    else if (k == "clock_format") c.ClockFormat = v.ToLowerInvariant();
-                    else if (k == "sync_monitor_sleep") c.SyncMonitorSleep = !v.Equals("false", StringComparison.OrdinalIgnoreCase) && v != "0";
-                    else if (k == "color")
-                    {
-                        string hex = v.TrimStart('#');
-                        if (hex.Length == 6)
-                        {
-                            int rgb;
-                            if (int.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out rgb))
-                                c.ThemeColor = Color.FromArgb((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
-                        }
-                    }
-                }
-            }
-            catch { }
-            return c;
-        }
-
-        public void Save()
-        {
-            try
-            {
-                var sb = new StringBuilder();
-                sb.AppendLine("# Lovingcool AIO 480x480 Cyan Display Configuration");
-                sb.AppendLine("# Changes to this file are reloaded automatically!");
-                sb.AppendLine();
-                sb.AppendLine("port = " + Port + "               # auto, or COM5");
-                sb.AppendLine("mode = " + Mode + "               # auto | dashboard | music | gaming | off");
-                sb.AppendLine("rotate = " + (Rotate < 0 ? "auto" : Rotate.ToString()) + "             # auto | 0 | 90 | 180 | 270");
-                sb.AppendLine(string.Format("color = #{0:X2}{1:X2}{2:X2}          # Pure Cyan #00FFFF", ThemeColor.R, ThemeColor.G, ThemeColor.B));
-                sb.AppendLine("active_fps = " + ActiveFps + "           # FPS during music / gaming");
-                sb.AppendLine("idle_fps = " + IdleFps + "              # FPS on system dashboard");
-                sb.AppendLine("brightness = " + Brightness + "          # 10 - 100");
-                sb.AppendLine("clock_format = " + ClockFormat + "        # 12h | 24h");
-                sb.AppendLine("sync_monitor_sleep = " + (SyncMonitorSleep ? "true" : "false") + " # Turn off both screens when main monitor sleeps");
-                sb.AppendLine();
-                sb.AppendLine("# --- Automatic Gaming Screen ---");
-                sb.AppendLine("gaming_screen = " + (GamingScreen ? "true" : "false") + "      # Auto-switch to Gaming Telemetry when playing a game");
-                sb.AppendLine("gaming_gpu_percent = " + GamingGpuPercent + "   # GPU load (%) threshold to trigger gaming mode");
-                sb.AppendLine("gaming_delay = " + GamingDelaySec + "          # Seconds GPU stays above threshold before switching");
-                sb.AppendLine("gaming_hold = " + GamingHoldSec + "           # Seconds gaming screen stays after GPU load drops");
-                File.WriteAllText(ConfPath, sb.ToString());
-            }
-            catch { }
-        }
-    }
 
     sealed class DisplayPowerWatcher : NativeWindow, IDisposable
     {
@@ -1386,1079 +2463,6 @@ namespace LovingcoolLcd
         }
     }
 
-    sealed class TelemetrySnapshot
-    {
-        public string MasterStatus = "Active";
-        public string LovingcoolStatus = "Starting...";
-        public string CpuName = "AMD RYZEN 5 5600";
-        public float CpuLoad;
-        public float CpuTemp;
-        public float CpuPower;
-        public float CpuGhz;
-        public string GpuName = "GPU";
-        public string GpuShortName = "GPU";
-        public float GpuLoad;
-        public float WallpaperGpuLoad;
-        public float EffectiveGpuLoad;
-        public float GpuTemp;
-        public float GpuHotspot;
-        public float GpuPower;
-        public float RamUsedGb;
-        public float RamTotalGb;
-        public float RamPercent;
-        public float GameFps;
-        public string GameTitle = "ACTIVE GAME";
-        public bool IsForegroundGame;
-        public string MediaSummary = "None";
-        public string PawnStatus = "";
-        public DateTime UpdatedAt = DateTime.MinValue;
-    }
-
-    class TrayApp : IDisposable
-    {
-        public readonly Config cfg;
-        readonly NotifyIcon tray;
-        readonly Icon trayIcon;
-        readonly DisplayPowerWatcher powerWatcher;
-        readonly TrofeoCoreManager trofeoCore;
-        readonly Thread worker;
-        readonly AutoResetEvent wakeEvent = new AutoResetEvent(false);
-        readonly EventWaitHandle showUiEvent;
-        readonly System.Windows.Forms.Timer uiTimer;
-        readonly object snapLock = new object();
-        TelemetrySnapshot latestSnap = new TelemetrySnapshot();
-        ControlCenterForm controlForm;
-
-        volatile bool physicalMonitorOff;
-        volatile bool manualScreenOff;
-        volatile bool autoGamingActive;
-        volatile bool autoMusicActive;
-        volatile bool unicodeMusicActive;
-        volatile bool stopping;
-        volatile string statusText = "Starting...";
-        DateTime lastConfCheck = DateTime.UtcNow;
-        DateTime lastConfWrite;
-
-        public bool IsManualScreenOff { get { return manualScreenOff; } }
-        public bool IsEffectiveOff { get { return manualScreenOff || (physicalMonitorOff && cfg.SyncMonitorSleep); } }
-        public bool IsPhysicalMonitorOff { get { return physicalMonitorOff; } }
-        public TrofeoCoreManager Core { get { return trofeoCore; } }
-
-        public TrayApp(Config cfg, string[] passthroughArgs, bool openUiOnStart)
-        {
-            this.cfg = cfg;
-            if (this.cfg.Mode == "off") this.cfg.Mode = "auto";
-            this.cfg.Save();
-            if (File.Exists(cfg.ConfPath)) lastConfWrite = File.GetLastWriteTimeUtc(cfg.ConfPath);
-            TrofeoConfSync.EnsureProfiles();
-            HardwareSensors.SyncLayoutGpuLabel(HardwareSensors.DetectGpuShortName());
-            // Let unified KuroHUD own the tray icon & gaming/spectrum behavior cleanly
-            TrofeoConfSync.SetActiveValue("gaming_screen", "false");
-            TrofeoConfSync.SetActiveValue("start_in_tray", "false");
-            TrofeoConfSync.SetActiveValue("layout_spectrum", "false");
-            UpdateSleepState();
-
-            bool createdEv;
-            var evSec = new EventWaitHandleSecurity();
-            evSec.AddAccessRule(new EventWaitHandleAccessRule(
-                new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
-                EventWaitHandleRights.Modify | EventWaitHandleRights.Synchronize,
-                AccessControlType.Allow));
-            showUiEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\CyanDualDisplay_ShowUi", out createdEv, evSec);
-
-            var menu = new ContextMenuStrip();
-            menu.Renderer = new ToolStripProfessionalRenderer(new CyanDarkColorTable());
-            menu.BackColor = Color.FromArgb(6, 18, 26);
-            menu.ForeColor = Color.FromArgb(220, 250, 255);
-
-            var openUiItem = new ToolStripMenuItem("Open KuroHUD Control Center...") { Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
-            openUiItem.Click += (s, e) => ShowControlCenter();
-            var masterItem = new ToolStripMenuItem("Displays: Initializing...") { Enabled = false };
-            var trofeoItem = new ToolStripMenuItem("Thermalright: Starting...") { Enabled = false };
-            var lcItem = new ToolStripMenuItem("Lovingcool: Starting...") { Enabled = false };
-            menu.Items.Add(openUiItem);
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(masterItem);
-            menu.Items.Add(trofeoItem);
-            menu.Items.Add(lcItem);
-            menu.Items.Add(new ToolStripSeparator());
-
-            var modeMenu = new ToolStripMenuItem("Master Mode (Both Screens)");
-            var mAuto = new ToolStripMenuItem("Auto-Switch (Dashboard / Music / Gaming)", null, (s, e) => SetMasterMode("auto"));
-            var mDash = new ToolStripMenuItem("System Dashboard Only", null, (s, e) => SetMasterMode("dashboard"));
-            var mMusic = new ToolStripMenuItem("Music + Visualizer Only", null, (s, e) => SetMasterMode("music"));
-            var mGame = new ToolStripMenuItem("Gaming Telemetry Only", null, (s, e) => SetMasterMode("gaming"));
-            var mOff = new ToolStripMenuItem("Turn Off Both Screens", null, (s, e) => SetManualScreenOff(!manualScreenOff));
-            modeMenu.DropDownItems.AddRange(new ToolStripItem[] { mAuto, mDash, mMusic, mGame, new ToolStripSeparator(), mOff });
-            menu.Items.Add(modeMenu);
-
-            var layoutMenu = new ToolStripMenuItem("Thermalright Layout");
-            menu.Items.Add(layoutMenu);
-
-            var rotMenu = new ToolStripMenuItem("Lovingcool Rotation");
-            var rAuto = new ToolStripMenuItem("Auto (Device Default)", null, (s, e) => SetRotate(-1));
-            var r0 = new ToolStripMenuItem("0\u00b0", null, (s, e) => SetRotate(0));
-            var r90 = new ToolStripMenuItem("90\u00b0", null, (s, e) => SetRotate(90));
-            var r180 = new ToolStripMenuItem("180\u00b0", null, (s, e) => SetRotate(180));
-            var r270 = new ToolStripMenuItem("270\u00b0", null, (s, e) => SetRotate(270));
-            rotMenu.DropDownItems.AddRange(new ToolStripItem[] { rAuto, r0, r90, r180, r270 });
-            menu.Items.Add(rotMenu);
-
-            var mSleepSync = new ToolStripMenuItem("Auto-Sleep With Main Monitor", null, (s, e) => SetSyncMonitorSleep(!cfg.SyncMonitorSleep));
-            menu.Items.Add(mSleepSync);
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("Open Layout Studio (trofeo_config)", null, (s, e) => OpenTrofeoConfig());
-            menu.Items.Add("Edit trofeo.conf (Thermalright)", null, (s, e) => OpenFileInNotepad(AppPaths.TrofeoConf));
-            menu.Items.Add("Edit lovingcool.conf (Lovingcool)", null, (s, e) => OpenFileInNotepad(cfg.ConfPath));
-            menu.Items.Add("Restart Thermalright Core", null, (s, e) => RestartTrofeoCore());
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("Exit All", null, (s, e) => ExitAll());
-
-            menu.Opening += (s, e) =>
-            {
-                bool effOff = IsEffectiveOff;
-                masterItem.Text = effOff
-                    ? (manualScreenOff ? "State: Manual Screen Off (Both)" : "State: Monitor Sleep (Both Off)")
-                    : string.Format("State: Active | Synced FPS {0}/{1} | Brightness {2}%", cfg.IdleFps, cfg.ActiveFps, cfg.Brightness);
-                trofeoItem.Text = "Thermalright: " + (trofeoCore != null ? trofeoCore.LastNote : "N/A") +
-                    " · " + TrofeoConfSync.GetActiveValue("layout", "default");
-                lcItem.Text = "Lovingcool: " + statusText;
-
-                mAuto.Checked = !manualScreenOff && cfg.Mode == "auto";
-                mDash.Checked = !manualScreenOff && cfg.Mode == "dashboard";
-                mMusic.Checked = !manualScreenOff && cfg.Mode == "music";
-                mGame.Checked = !manualScreenOff && cfg.Mode == "gaming";
-                mOff.Checked = manualScreenOff;
-                mSleepSync.Checked = cfg.SyncMonitorSleep;
-
-                rAuto.Checked = cfg.Rotate < 0;
-                r0.Checked = cfg.Rotate == 0;
-                r90.Checked = cfg.Rotate == 90;
-                r180.Checked = cfg.Rotate == 180;
-                r270.Checked = cfg.Rotate == 270;
-
-                layoutMenu.DropDownItems.Clear();
-                string curLayout = TrofeoConfSync.GetActiveValue("layout", "default");
-                foreach (string lay in TrofeoConfSync.GetAvailableLayouts())
-                {
-                    string copy = lay;
-                    var item = new ToolStripMenuItem(copy, null, (s2, e2) => SetThermalrightLayout(copy));
-                    item.Checked = string.Equals(curLayout, copy, StringComparison.OrdinalIgnoreCase);
-                    layoutMenu.DropDownItems.Add(item);
-                }
-            };
-
-            trayIcon = CreateCyanIcon();
-            tray = new NotifyIcon
-            {
-                Icon = trayIcon,
-                Text = "KuroHUD",
-                ContextMenuStrip = menu,
-                Visible = true
-            };
-            tray.DoubleClick += (s, e) => ShowControlCenter();
-
-            // Register monitor power notifications BEFORE starting trofeo_lcd_core so boot sleep never flashes
-            powerWatcher = new DisplayPowerWatcher(off =>
-            {
-                physicalMonitorOff = off;
-                UpdateSleepState();
-                wakeEvent.Set();
-            });
-
-            DateTime settleEnd = DateTime.UtcNow.AddMilliseconds(220);
-            while (DateTime.UtcNow < settleEnd)
-            {
-                Application.DoEvents();
-                Thread.Sleep(20);
-            }
-            UpdateSleepState();
-
-            trofeoCore = new TrofeoCoreManager(passthroughArgs, () => cfg.IdleFps, () => cfg.ActiveFps);
-            trofeoCore.Log("KuroHUD controller started (mode=" + cfg.Mode + ", idle=" + cfg.IdleFps + ", active=" + cfg.ActiveFps + ", openUi=" + openUiOnStart + ")");
-            trofeoCore.Start();
-
-            worker = new Thread(RunLoop) { IsBackground = true, Name = "LovingcoolWorker" };
-            worker.SetApartmentState(ApartmentState.MTA);
-            worker.Start();
-
-            uiTimer = new System.Windows.Forms.Timer { Interval = 250 };
-            uiTimer.Tick += (s, e) =>
-            {
-                if (stopping) return;
-                try
-                {
-                    if (showUiEvent.WaitOne(0))
-                    {
-                        trofeoCore.Log("Received ShowUi wake signal");
-                        ShowControlCenter();
-                    }
-                    string tip = IsEffectiveOff ? "KuroHUD (Off)" : "KuroHUD (" + cfg.Mode + ")";
-                    if (tip.Length >= 63) tip = tip.Substring(0, 62);
-                    if (tray.Text != tip) tray.Text = tip;
-                }
-                catch (Exception ex)
-                {
-                    if (trofeoCore != null) trofeoCore.Log("UI timer error: " + ex.Message);
-                }
-            };
-            uiTimer.Start();
-
-            if (openUiOnStart) ShowControlCenter();
-        }
-
-        public TelemetrySnapshot GetSnapshot()
-        {
-            lock (snapLock) return latestSnap;
-        }
-
-        public void ShowControlCenter()
-        {
-            if (stopping) return;
-            try
-            {
-                if (controlForm == null || controlForm.IsDisposed)
-                {
-                    controlForm = new ControlCenterForm(this);
-                }
-                if (!controlForm.Visible) controlForm.Show();
-                if (controlForm.WindowState == FormWindowState.Minimized) controlForm.WindowState = FormWindowState.Normal;
-                controlForm.BringToFront();
-                controlForm.Activate();
-                controlForm.RefreshUi();
-                if (trofeoCore != null) trofeoCore.Log("ControlCenterForm shown hwnd=0x" + controlForm.Handle.ToInt64().ToString("X") + " vis=" + controlForm.Visible);
-            }
-            catch (Exception ex)
-            {
-                if (trofeoCore != null) trofeoCore.Log("ShowControlCenter error: " + ex.ToString());
-            }
-        }
-
-        public void UpdateSleepState()
-        {
-            bool effOff = IsEffectiveOff;
-            string desired;
-            if (effOff)
-                desired = "monitor-off";
-            else if (cfg.Mode == "dashboard")
-                desired = "force-dashboard";
-            else if (cfg.Mode == "gaming" || (cfg.Mode == "auto" && autoGamingActive))
-                desired = "force-gaming";
-            else if (unicodeMusicActive && (cfg.Mode == "auto" || cfg.Mode == "music"))
-                desired = "unicode-music";
-            else if (cfg.Mode == "music" || (cfg.Mode == "auto" && autoMusicActive))
-                desired = "force-music";
-            else
-                desired = "force-dashboard";
-
-            string cur = TrofeoConfSync.GetActiveProfile();
-            if (!string.Equals(cur, desired, StringComparison.OrdinalIgnoreCase))
-            {
-                TrofeoConfSync.SetActiveProfile(desired == "none" ? null : desired);
-            }
-
-            SapphireGpuRgbController.SetOff(effOff, msg => { if (trofeoCore != null) trofeoCore.Log(msg); });
-        }
-
-        public void SetMasterMode(string m)
-        {
-            manualScreenOff = false;
-            cfg.Mode = (m ?? "auto").ToLowerInvariant();
-            if (cfg.Mode == "off") { SetManualScreenOff(true); return; }
-            cfg.Save();
-            lastConfWrite = File.Exists(cfg.ConfPath) ? File.GetLastWriteTimeUtc(cfg.ConfPath) : DateTime.MinValue;
-            UpdateSleepState();
-            wakeEvent.Set();
-        }
-
-        public void SetManualScreenOff(bool off)
-        {
-            manualScreenOff = off;
-            UpdateSleepState();
-            wakeEvent.Set();
-        }
-
-        public void SetThermalrightLayout(string layoutName)
-        {
-            if (!string.IsNullOrEmpty(layoutName))
-                TrofeoConfSync.SetActiveValue("layout", layoutName);
-        }
-
-        public void SetMasterBrightness(int brightness)
-        {
-            int b = Math.Max(10, Math.Min(100, brightness));
-            cfg.Brightness = b;
-            cfg.Save();
-            lastConfWrite = File.Exists(cfg.ConfPath) ? File.GetLastWriteTimeUtc(cfg.ConfPath) : DateTime.MinValue;
-            TrofeoConfSync.SetActiveValue("brightness", b.ToString(CultureInfo.InvariantCulture));
-            wakeEvent.Set();
-        }
-
-        public void SetSyncedFps(int idleFps, int activeFps)
-        {
-            cfg.IdleFps = Math.Max(1, Math.Min(30, idleFps));
-            cfg.ActiveFps = Math.Max(5, Math.Min(30, activeFps));
-            cfg.Save();
-            lastConfWrite = File.Exists(cfg.ConfPath) ? File.GetLastWriteTimeUtc(cfg.ConfPath) : DateTime.MinValue;
-            TrofeoConfSync.SetActiveValue("effect_fps", Math.Max(1, Math.Min(15, cfg.IdleFps)).ToString(CultureInfo.InvariantCulture));
-            if (trofeoCore != null) trofeoCore.RestartNow();
-            wakeEvent.Set();
-        }
-
-        public void SetRotate(int r)
-        {
-            cfg.Rotate = r;
-            cfg.Save();
-            lastConfWrite = File.Exists(cfg.ConfPath) ? File.GetLastWriteTimeUtc(cfg.ConfPath) : DateTime.MinValue;
-            wakeEvent.Set();
-        }
-
-        public void SetSyncMonitorSleep(bool enabled)
-        {
-            cfg.SyncMonitorSleep = enabled;
-            cfg.Save();
-            lastConfWrite = File.Exists(cfg.ConfPath) ? File.GetLastWriteTimeUtc(cfg.ConfPath) : DateTime.MinValue;
-            UpdateSleepState();
-            wakeEvent.Set();
-        }
-
-        public void RestartTrofeoCore()
-        {
-            if (trofeoCore != null) trofeoCore.RestartNow();
-        }
-
-        public void OpenTrofeoConfig()
-        {
-            try
-            {
-                if (File.Exists(AppPaths.TrofeoConfigExe))
-                    Process.Start(new ProcessStartInfo { FileName = AppPaths.TrofeoConfigExe, WorkingDirectory = AppPaths.TrofeoDir });
-            }
-            catch { }
-        }
-
-        static void OpenFileInNotepad(string path)
-        {
-            try { if (File.Exists(path)) Process.Start("notepad.exe", "\"" + path + "\""); } catch { }
-        }
-
-        public void ExitAll()
-        {
-            stopping = true;
-            manualScreenOff = false;
-            SapphireGpuRgbController.SetOff(false, msg => { if (trofeoCore != null) trofeoCore.Log(msg); });
-            TrofeoConfSync.ClearManagedProfiles();
-            wakeEvent.Set();
-            if (uiTimer != null) uiTimer.Stop();
-            if (controlForm != null && !controlForm.IsDisposed) controlForm.ForceClose();
-            if (trofeoCore != null) trofeoCore.Dispose();
-            if (tray != null) tray.Visible = false;
-            Application.Exit();
-        }
-
-        static Icon CreateCyanIcon()
-        {
-            try
-            {
-                Icon embedded = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-                if (embedded != null) return embedded;
-            }
-            catch { }
-            using (var bmp = new Bitmap(16, 16))
-            using (var g = Graphics.FromImage(bmp))
-            {
-                g.Clear(Color.FromArgb(4, 18, 24));
-                using (var pen = new Pen(Color.FromArgb(0, 255, 255), 2f))
-                    g.DrawRectangle(pen, 1, 1, 13, 13);
-                using (var br = new SolidBrush(Color.FromArgb(0, 255, 255)))
-                {
-                    g.FillRectangle(br, 4, 8, 2, 5);
-                    g.FillRectangle(br, 7, 4, 2, 9);
-                    g.FillRectangle(br, 10, 6, 2, 7);
-                }
-                return Icon.FromHandle(bmp.GetHicon());
-            }
-        }
-
-        void RunLoop()
-        {
-            using (var sensors = new HardwareSensors())
-            using (var media = new MediaReader())
-            using (var audio = new WasapiCava(64))
-            using (var driver = new SerialDriver())
-            {
-                DateTime lastSensorUpdate = DateTime.MinValue;
-                DateTime lastStatusFile = DateTime.MinValue;
-                DateTime lastAudioActive = DateTime.MinValue;
-                DateTime gpuBusySince = DateTime.MinValue;
-                DateTime lastGamingActive = DateTime.MinValue;
-                ScreenMode? lastRenderedMode = null;
-                bool? lastOffState = null;
-                Bitmap blackFrame = null;
-                Bitmap lastSentFrame = null;
-                Bitmap fadeFromFrame = null;
-                DateTime fadeStartUtc = DateTime.MinValue;
-                const double FadeDurationMs = 550.0;
-
-                var mediaThread = new Thread(() =>
-                {
-                    while (!stopping)
-                    {
-                        bool prevPlaying = media.IsPlaying;
-                        media.Update();
-                        if (media.IsPlaying != prevPlaying || media.MediaChangedWake)
-                        {
-                            media.MediaChangedWake = false;
-                            wakeEvent.Set();
-                        }
-                        Thread.Sleep(250);
-                    }
-                }) { IsBackground = true, Name = "MediaPoller" };
-                mediaThread.SetApartmentState(ApartmentState.MTA);
-                mediaThread.Start();
-
-                try
-                {
-                    while (!stopping)
-                    {
-                        try
-                        {
-                            if ((DateTime.UtcNow - lastConfCheck).TotalSeconds >= 0.5)
-                            {
-                                lastConfCheck = DateTime.UtcNow;
-                                if (File.Exists(cfg.ConfPath))
-                                {
-                                    DateTime wt = File.GetLastWriteTimeUtc(cfg.ConfPath);
-                                    if (wt != lastConfWrite)
-                                    {
-                                        lastConfWrite = wt;
-                                        Config reloaded = Config.Load(cfg.ConfPath);
-                                        bool fpsChanged = reloaded.IdleFps != cfg.IdleFps || reloaded.ActiveFps != cfg.ActiveFps;
-                                        bool sleepOrModeChanged = reloaded.Mode != cfg.Mode || reloaded.SyncMonitorSleep != cfg.SyncMonitorSleep;
-                                        cfg.Mode = reloaded.Mode == "off" ? "auto" : reloaded.Mode;
-                                        cfg.Rotate = reloaded.Rotate;
-                                        cfg.ActiveFps = reloaded.ActiveFps;
-                                        cfg.IdleFps = reloaded.IdleFps;
-                                        cfg.ThemeColor = reloaded.ThemeColor;
-                                        cfg.Brightness = reloaded.Brightness;
-                                        cfg.GamingScreen = reloaded.GamingScreen;
-                                        cfg.GamingGpuPercent = reloaded.GamingGpuPercent;
-                                        cfg.GamingDelaySec = reloaded.GamingDelaySec;
-                                        cfg.GamingHoldSec = reloaded.GamingHoldSec;
-                                        cfg.ClockFormat = reloaded.ClockFormat;
-                                        cfg.SyncMonitorSleep = reloaded.SyncMonitorSleep;
-                                        if (sleepOrModeChanged) UpdateSleepState();
-                                        if (fpsChanged && trofeoCore != null) trofeoCore.RestartNow();
-                                    }
-                                }
-                            }
-
-                            var sw = Stopwatch.StartNew();
-                            DateTime now = DateTime.UtcNow;
-                            bool isOff = IsEffectiveOff;
-
-                            // Keep telemetry fresh even while panel is sleeping or reconnecting so Control Center stays live
-                            if ((now - lastSensorUpdate).TotalMilliseconds >= 250)
-                            {
-                                float prevEffGpu = sensors.EffectiveGameGpuLoad;
-                                sensors.Update();
-                                lastSensorUpdate = now;
-                                float curEffGpu = sensors.EffectiveGameGpuLoad;
-                                if ((prevEffGpu < cfg.GamingGpuPercent && curEffGpu >= cfg.GamingGpuPercent) ||
-                                    (prevEffGpu >= cfg.GamingGpuPercent && curEffGpu < cfg.GamingGpuPercent))
-                                {
-                                    wakeEvent.Set();
-                                }
-                            }
-
-                            bool isGaming = false;
-                            if (!isOff)
-                            {
-                                bool gpuAbove = sensors.EffectiveGameGpuLoad >= cfg.GamingGpuPercent;
-                                if (sensors.IsGameProcessActive)
-                                {
-                                    lastGamingActive = now;
-                                    isGaming = cfg.GamingScreen;
-                                }
-                                else
-                                {
-                                    if (gpuAbove)
-                                    {
-                                        if (gpuBusySince == DateTime.MinValue) gpuBusySince = now;
-                                        if ((now - gpuBusySince).TotalSeconds >= cfg.GamingDelaySec)
-                                            lastGamingActive = now;
-                                    }
-                                    else
-                                    {
-                                        gpuBusySince = DateTime.MinValue;
-                                    }
-
-                                    isGaming = cfg.GamingScreen && (lastGamingActive != DateTime.MinValue) &&
-                                               ((now - lastGamingActive).TotalSeconds <= cfg.GamingHoldSec);
-                                }
-                            }
-                            else
-                            {
-                                gpuBusySince = DateTime.MinValue;
-                            }
-
-                            // Match trofeo_lcd_core silence_timeout_ms = 800ms
-                            bool isMusic = false;
-                            if (!isOff)
-                            {
-                                audio.Update();
-                                if (audio.PeakLevel > 0.001f) lastAudioActive = now;
-                                bool soundActive = audio.PeakLevel > 0.001f || (now - lastAudioActive).TotalSeconds < 0.8;
-                                isMusic = soundActive && (media.IsPlaying || !string.IsNullOrWhiteSpace(media.Title));
-                            }
-
-                            // Keep Thermalright Gaming Mode + Music Card in 1:1 lockstep (never bare spectrum-only screen)
-                            bool wantMusic = !isOff && !isGaming && (cfg.Mode == "music" || (cfg.Mode == "auto" && isMusic));
-                            bool wantUnicodeMusic = wantMusic && TrofeoUnicodeMusicBridge.NeedsUnicodeFallback(media);
-                            if (wantUnicodeMusic)
-                            {
-                                TrofeoUnicodeMusicBridge.EnsureRendered(media, cfg);
-                            }
-                            if (isGaming != autoGamingActive || wantMusic != autoMusicActive || wantUnicodeMusic != unicodeMusicActive)
-                            {
-                                autoGamingActive = isGaming;
-                                autoMusicActive = wantMusic;
-                                unicodeMusicActive = wantUnicodeMusic;
-                                UpdateSleepState();
-                            }
-
-                            if (!driver.IsConnected)
-                            {
-                                statusText = "Connecting...";
-                                if (!driver.Connect(cfg.Port))
-                                {
-                                    statusText = driver.LastError ?? "Not connected";
-                                    UpdateSnapshot(sensors, media, isOff, statusText);
-                                    Thread.Sleep(2000);
-                                    continue;
-                                }
-                            }
-
-                            ScreenMode activeMode = lastRenderedMode ?? ScreenMode.Dashboard;
-                            if (!isOff)
-                            {
-                                if (cfg.Mode == "gaming") activeMode = ScreenMode.Gaming;
-                                else if (cfg.Mode == "music") activeMode = ScreenMode.Music;
-                                else if (cfg.Mode == "dashboard") activeMode = ScreenMode.Dashboard;
-                                else
-                                {
-                                    if (isGaming) activeMode = ScreenMode.Gaming;
-                                    else if (isMusic) activeMode = ScreenMode.Music;
-                                    else activeMode = ScreenMode.Dashboard;
-                                }
-                            }
-
-                            statusText = isOff
-                                ? string.Format("{0} ({1}x{2}) · {3}", driver.PortName, driver.Width, driver.Height,
-                                    manualScreenOff ? "Screen Off (Manual)" : "Screen Off (Monitor Sleep)")
-                                : string.Format("{0} ({1}x{2}) · {3}",
-                                    driver.PortName, driver.Width, driver.Height,
-                                    activeMode == ScreenMode.Gaming ? "Gaming Telemetry" :
-                                    (activeMode == ScreenMode.Music ? "Music + Cava" : "System Dashboard"));
-
-                            UpdateSnapshot(sensors, media, isOff, statusText);
-
-                            int rot = cfg.Rotate >= 0 ? cfg.Rotate : driver.DefaultRotate;
-                            bool stateChanged = (lastOffState.HasValue && isOff != lastOffState.Value) ||
-                                                (!isOff && lastRenderedMode.HasValue && activeMode != lastRenderedMode.Value);
-                            if (stateChanged && lastSentFrame != null)
-                            {
-                                if (fadeFromFrame != null) fadeFromFrame.Dispose();
-                                fadeFromFrame = lastSentFrame;
-                                lastSentFrame = null;
-                                fadeStartUtc = DateTime.UtcNow;
-                            }
-
-                            if (blackFrame == null || blackFrame.Width != driver.Width || blackFrame.Height != driver.Height)
-                            {
-                                if (blackFrame != null) blackFrame.Dispose();
-                                blackFrame = new Bitmap(driver.Width, driver.Height, PixelFormat.Format24bppRgb);
-                                using (var bg = Graphics.FromImage(blackFrame)) bg.Clear(Color.Black);
-                            }
-
-                            Bitmap finalFrame = isOff
-                                ? new Bitmap(blackFrame)
-                                : Renderer.RenderFrame(driver.Width, driver.Height, cfg, sensors, media, audio, activeMode);
-                            try
-                            {
-                                if (fadeFromFrame != null)
-                                {
-                                    double elapsedMs = (DateTime.UtcNow - fadeStartUtc).TotalMilliseconds;
-                                    if (elapsedMs >= FadeDurationMs)
-                                    {
-                                        fadeFromFrame.Dispose();
-                                        fadeFromFrame = null;
-                                    }
-                                    else
-                                    {
-                                        float t = (float)Math.Max(0.0, Math.Min(1.0, elapsedMs / FadeDurationMs));
-                                        Bitmap blended = Renderer.BlendFrames(fadeFromFrame, finalFrame, t);
-                                        finalFrame.Dispose();
-                                        finalFrame = blended;
-                                    }
-                                }
-
-                                driver.SendFrame(finalFrame, rot);
-                                if (lastSentFrame != null) lastSentFrame.Dispose();
-                                lastSentFrame = finalFrame;
-                                finalFrame = null;
-                                lastOffState = isOff;
-                                if (!isOff) lastRenderedMode = activeMode;
-                            }
-                            finally
-                            {
-                                if (finalFrame != null) finalFrame.Dispose();
-                            }
-
-                            if ((now - lastStatusFile).TotalSeconds >= 3.0)
-                            {
-                                lastStatusFile = now;
-                                try
-                                {
-                                    string stText = string.Format(CultureInfo.InvariantCulture,
-                                        "updated={0}\nmode={1}\nport={2}\npawnio={3}\ncpu_load={4:0.0}\ncpu_temp={5:0.0}\ncpu_power={6:0.0}\ncpu_ghz={7:0.00}\ngpu_load={8:0.0}\neffective_gpu={9:0.0}\ngpu_temp={10:0.0}\nfps={11:0}\ntrofeo_pid={12}\n",
-                                        DateTime.Now.ToString("s"), isOff ? "ScreenOff" : activeMode.ToString(), driver.PortName, sensors.PawnStatus,
-                                        sensors.CpuLoad, sensors.CpuTemp, sensors.CpuPower, sensors.CpuGhz, sensors.GpuLoad, sensors.EffectiveGameGpuLoad,
-                                        sensors.GpuTemp, sensors.GameFps, trofeoCore != null ? trofeoCore.CorePid : 0);
-                                    File.WriteAllText(AppPaths.LovingcoolStatus, stText);
-                                }
-                                catch { }
-                            }
-
-                            int targetFps = fadeFromFrame != null
-                                ? Math.Max(28, cfg.ActiveFps)
-                                : (isOff ? 1 : (activeMode != ScreenMode.Dashboard ? Math.Max(20, cfg.ActiveFps) : Math.Max(8, cfg.IdleFps)));
-                            int frameMs = 1000 / Math.Max(1, targetFps);
-                            int sleep = frameMs - (int)sw.ElapsedMilliseconds;
-                            if (sleep > 5) wakeEvent.WaitOne(sleep);
-                        }
-                        catch (Exception ex)
-                        {
-                            statusText = "Error: " + ex.Message;
-                            if (fadeFromFrame != null) { fadeFromFrame.Dispose(); fadeFromFrame = null; }
-                            if (lastSentFrame != null) { lastSentFrame.Dispose(); lastSentFrame = null; }
-                            lastRenderedMode = null;
-                            driver.Disconnect(false);
-                            Thread.Sleep(2000);
-                        }
-                    }
-                }
-                finally
-                {
-                    if (blackFrame != null) blackFrame.Dispose();
-                    if (lastSentFrame != null) lastSentFrame.Dispose();
-                    if (fadeFromFrame != null) fadeFromFrame.Dispose();
-                }
-
-                driver.Disconnect(true);
-            }
-        }
-
-        void UpdateSnapshot(HardwareSensors s, MediaReader m, bool isOff, string lcStatus)
-        {
-            string mediaLine = "Idle (No active media)";
-            if (!string.IsNullOrEmpty(m.Title))
-            {
-                mediaLine = string.Format("{0}: {1}{2}", m.IsPlaying ? "Playing" : "Paused", m.Title,
-                    string.IsNullOrEmpty(m.Artist) ? "" : " - " + m.Artist);
-            }
-            var next = new TelemetrySnapshot
-            {
-                MasterStatus = isOff ? (manualScreenOff ? "Manual Screen Off" : "Monitor Sleep Synced") : "Active (" + cfg.Mode.ToUpperInvariant() + ")",
-                LovingcoolStatus = lcStatus ?? "N/A",
-                CpuName = s.CpuName,
-                CpuLoad = s.CpuLoad,
-                CpuTemp = s.CpuTemp,
-                CpuPower = s.CpuPower,
-                CpuGhz = s.CpuGhz,
-                GpuName = s.GpuName,
-                GpuShortName = s.GpuShortName,
-                GpuLoad = s.GpuLoad,
-                WallpaperGpuLoad = s.WallpaperGpuLoad,
-                EffectiveGpuLoad = s.EffectiveGameGpuLoad,
-                GpuTemp = s.GpuTemp,
-                GpuHotspot = s.GpuHotspot,
-                GpuPower = s.GpuPower,
-                RamUsedGb = s.RamUsedGb,
-                RamTotalGb = s.RamTotalGb,
-                RamPercent = s.RamPercent,
-                GameFps = s.GameFps,
-                GameTitle = s.GameTitle,
-                IsForegroundGame = s.IsForegroundGame,
-                MediaSummary = mediaLine,
-                PawnStatus = s.PawnStatus,
-                UpdatedAt = DateTime.Now
-            };
-            lock (snapLock) latestSnap = next;
-        }
-
-        public void Dispose()
-        {
-            stopping = true;
-            manualScreenOff = false;
-            TrofeoConfSync.ClearManagedProfiles();
-            wakeEvent.Set();
-            if (uiTimer != null) uiTimer.Dispose();
-            if (controlForm != null && !controlForm.IsDisposed) controlForm.Dispose();
-            if (trofeoCore != null) trofeoCore.Dispose();
-            if (powerWatcher != null) powerWatcher.Dispose();
-            if (showUiEvent != null) showUiEvent.Dispose();
-            if (tray != null) tray.Dispose();
-            if (trayIcon != null) trayIcon.Dispose();
-        }
-    }
-
-    sealed class CyanDarkColorTable : ProfessionalColorTable
-    {
-        public override Color MenuItemSelected { get { return Color.FromArgb(0, 68, 84); } }
-        public override Color MenuItemBorder { get { return Color.FromArgb(0, 220, 220); } }
-        public override Color MenuBorder { get { return Color.FromArgb(0, 140, 160); } }
-        public override Color ToolStripDropDownBackground { get { return Color.FromArgb(6, 18, 26); } }
-        public override Color ImageMarginGradientBegin { get { return Color.FromArgb(6, 18, 26); } }
-        public override Color ImageMarginGradientMiddle { get { return Color.FromArgb(6, 18, 26); } }
-        public override Color ImageMarginGradientEnd { get { return Color.FromArgb(6, 18, 26); } }
-        public override Color SeparatorDark { get { return Color.FromArgb(14, 70, 86); } }
-    }
-
-    sealed class ControlCenterForm : Form
-    {
-        static readonly Color BgDark = Color.FromArgb(4, 12, 18);
-        static readonly Color CardBg = Color.FromArgb(9, 24, 34);
-        static readonly Color CardBorder = Color.FromArgb(16, 88, 108);
-        static readonly Color Cyan = Color.FromArgb(0, 255, 255);
-        static readonly Color Ice = Color.FromArgb(228, 252, 255);
-        static readonly Color DimText = Color.FromArgb(132, 188, 200);
-
-        readonly TrayApp app;
-        readonly System.Windows.Forms.Timer refreshTimer;
-        readonly Label lblHeaderBadge;
-        readonly Label lblTrofeoInfo;
-        readonly Label lblLovingInfo;
-        readonly Label lblTelemetry;
-        readonly Label lblBrightnessVal;
-        readonly TrackBar trkBrightness;
-        readonly ComboBox cmbLayout;
-        readonly ComboBox cmbRotate;
-        readonly NumericUpDown numIdleFps;
-        readonly NumericUpDown numActiveFps;
-        readonly CheckBox chkSleepSync;
-        readonly Button[] modeButtons = new Button[5];
-        readonly string[] modeKeys = { "auto", "dashboard", "music", "gaming", "off" };
-        bool allowRealClose;
-        bool suppressEvents;
-        bool draggingBrightness;
-
-        public ControlCenterForm(TrayApp app)
-        {
-            this.app = app;
-            Text = "KuroHUD — Control Center";
-            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-            Size = new Size(740, 625);
-            FormBorderStyle = FormBorderStyle.FixedSingle;
-            MaximizeBox = false;
-            StartPosition = FormStartPosition.CenterScreen;
-            AutoScaleMode = AutoScaleMode.None;
-            DoubleBuffered = true;
-            BackColor = BgDark;
-            ForeColor = Ice;
-            Font = new Font("Segoe UI", 9.5f);
-
-            var lblTitle = AddLabel(this, "KUROHUD CONTROL CENTER", 14f, FontStyle.Bold, Cyan, 18, 14, 460, 28);
-            var lblSub = AddLabel(this, "Thermalright 1920\u00d7462 · Lovingcool 480\u00d7480 · Sapphire GPU RGB", 8.5f, FontStyle.Regular, DimText, 19, 42, 460, 18);
-            lblHeaderBadge = AddLabel(this, "ACTIVE", 9f, FontStyle.Bold, BgDark, 520, 18, 196, 28);
-            lblHeaderBadge.BackColor = Cyan;
-            lblHeaderBadge.TextAlign = ContentAlignment.MiddleCenter;
-
-            // Row 1: Two screen status cards
-            var cardTrofeo = AddCard(18, 70, 344, 118, "THERMALRIGHT TROFEO · 1920\u00d7462 USB");
-            lblTrofeoInfo = AddLabel(cardTrofeo, "Starting...", 9f, FontStyle.Regular, Ice, 12, 30, 320, 80);
-
-            var cardLoving = AddCard(376, 70, 344, 118, "LOVINGCOOL AIO · 480\u00d7480 COM");
-            lblLovingInfo = AddLabel(cardLoving, "Starting...", 9f, FontStyle.Regular, Ice, 12, 30, 320, 80);
-
-            // Row 2: Live shared telemetry card
-            var cardTel = AddCard(18, 198, 702, 108, "SHARED LIVE TELEMETRY");
-            lblTelemetry = AddLabel(cardTel, "Sampling sensors...", 9f, FontStyle.Regular, Ice, 12, 30, 678, 70);
-
-            // Row 3: Master Mode selector
-            var cardMode = AddCard(18, 316, 702, 74, "MASTER MODE (UPDATES BOTH SCREENS TOGETHER)");
-            string[] labels = { "Auto Switch", "Dashboard", "Music + Vis", "Gaming Tele", "Screen Off" };
-            for (int i = 0; i < 5; i++)
-            {
-                string key = modeKeys[i];
-                var b = MakeButton(labels[i], 12 + i * 136, 30, 128, 32, (s, e) =>
-                {
-                    if (key == "off") app.SetManualScreenOff(true);
-                    else app.SetMasterMode(key);
-                    RefreshUi();
-                });
-                cardMode.Controls.Add(b);
-                modeButtons[i] = b;
-            }
-
-            // Row 4: Synced Settings card
-            var cardCfg = AddCard(18, 400, 702, 134, "SYNCHRONIZED DISPLAY SETTINGS");
-            AddLabel(cardCfg, "Thermalright Layout", 9f, FontStyle.Regular, DimText, 12, 32, 136, 22);
-            cmbLayout = new ComboBox
-            {
-                Location = new Point(150, 30),
-                Size = new Size(185, 25),
-                DropDownStyle = ComboBoxStyle.DropDownList,
-                BackColor = BgDark,
-                ForeColor = Ice,
-                FlatStyle = FlatStyle.Flat
-            };
-            foreach (string lay in TrofeoConfSync.GetAvailableLayouts()) cmbLayout.Items.Add(lay);
-            cmbLayout.SelectedIndexChanged += (s, e) =>
-            {
-                if (!suppressEvents && cmbLayout.SelectedItem != null)
-                    app.SetThermalrightLayout(cmbLayout.SelectedItem.ToString());
-            };
-            cardCfg.Controls.Add(cmbLayout);
-
-            AddLabel(cardCfg, "Lovingcool Rotate", 9f, FontStyle.Regular, DimText, 360, 32, 130, 22);
-            cmbRotate = new ComboBox
-            {
-                Location = new Point(492, 30),
-                Size = new Size(192, 25),
-                DropDownStyle = ComboBoxStyle.DropDownList,
-                BackColor = BgDark,
-                ForeColor = Ice,
-                FlatStyle = FlatStyle.Flat
-            };
-            cmbRotate.Items.AddRange(new object[] { "Auto (Device Default)", "0\u00b0", "90\u00b0", "180\u00b0", "270\u00b0" });
-            cmbRotate.SelectedIndexChanged += (s, e) =>
-            {
-                if (suppressEvents) return;
-                int[] rots = { -1, 0, 90, 180, 270 };
-                if (cmbRotate.SelectedIndex >= 0 && cmbRotate.SelectedIndex < rots.Length)
-                    app.SetRotate(rots[cmbRotate.SelectedIndex]);
-            };
-            cardCfg.Controls.Add(cmbRotate);
-
-            AddLabel(cardCfg, "Master Brightness", 9f, FontStyle.Regular, DimText, 12, 66, 136, 22);
-            trkBrightness = new TrackBar
-            {
-                Location = new Point(146, 62),
-                Size = new Size(146, 30),
-                Minimum = 10,
-                Maximum = 100,
-                TickFrequency = 10,
-                SmallChange = 5,
-                LargeChange = 10,
-                BackColor = CardBg
-            };
-            lblBrightnessVal = AddLabel(cardCfg, "100%", 9.5f, FontStyle.Bold, Cyan, 294, 65, 48, 22);
-            trkBrightness.MouseDown += (s, e) => { draggingBrightness = true; };
-            trkBrightness.MouseUp += (s, e) => { draggingBrightness = false; app.SetMasterBrightness(trkBrightness.Value); };
-            trkBrightness.Scroll += (s, e) =>
-            {
-                lblBrightnessVal.Text = trkBrightness.Value + "%";
-                if (!draggingBrightness) app.SetMasterBrightness(trkBrightness.Value);
-            };
-            cardCfg.Controls.Add(trkBrightness);
-
-            AddLabel(cardCfg, "Synced FPS", 9f, FontStyle.Regular, DimText, 360, 66, 80, 22);
-            AddLabel(cardCfg, "Idle", 8.5f, FontStyle.Regular, DimText, 442, 67, 28, 20);
-            numIdleFps = MakeNumeric(470, 64, 52, 1, 30);
-            AddLabel(cardCfg, "Active", 8.5f, FontStyle.Regular, DimText, 528, 67, 42, 20);
-            numActiveFps = MakeNumeric(572, 64, 52, 5, 30);
-            var btnApplyFps = MakeButton("Apply", 630, 63, 56, 25, (s, e) =>
-            {
-                app.SetSyncedFps((int)numIdleFps.Value, (int)numActiveFps.Value);
-                RefreshUi();
-            });
-            cardCfg.Controls.Add(numIdleFps);
-            cardCfg.Controls.Add(numActiveFps);
-            cardCfg.Controls.Add(btnApplyFps);
-
-            chkSleepSync = new CheckBox
-            {
-                Text = "Auto turn off both screens & GPU RGB when main monitor turns off (Twinkle Tray / sleep)",
-                Location = new Point(14, 100),
-                Size = new Size(660, 24),
-                ForeColor = Ice,
-                BackColor = CardBg,
-                FlatStyle = FlatStyle.Flat
-            };
-            chkSleepSync.CheckedChanged += (s, e) =>
-            {
-                if (!suppressEvents) app.SetSyncMonitorSleep(chkSleepSync.Checked);
-            };
-            cardCfg.Controls.Add(chkSleepSync);
-
-            // Bottom action strip
-            cardCfg.TabIndex = 4;
-            Controls.Add(MakeButton("Layout Studio", 18, 546, 134, 32, (s, e) => app.OpenTrofeoConfig()));
-            Controls.Add(MakeButton("Restart Core", 160, 546, 120, 32, (s, e) => { app.RestartTrofeoCore(); RefreshUi(); }));
-            Controls.Add(MakeButton("Open Configs", 288, 546, 124, 32, (s, e) =>
-            {
-                try { Process.Start("explorer.exe", "\"" + AppPaths.TrofeoDir + "\""); } catch { }
-            }));
-            Controls.Add(MakeButton("Hide to Tray", 482, 546, 120, 32, (s, e) => Hide()));
-            var btnExit = MakeButton("Exit All", 610, 546, 110, 32, (s, e) => app.ExitAll());
-            btnExit.ForeColor = Color.FromArgb(255, 130, 140);
-            Controls.Add(btnExit);
-
-            refreshTimer = new System.Windows.Forms.Timer { Interval = 500 };
-            refreshTimer.Tick += (s, e) => { if (Visible) RefreshUi(); };
-            VisibleChanged += (s, e) =>
-            {
-                if (Visible) { refreshTimer.Start(); RefreshUi(); }
-                else refreshTimer.Stop();
-            };
-            FormClosing += (s, e) =>
-            {
-                if (!allowRealClose && e.CloseReason == CloseReason.UserClosing)
-                {
-                    e.Cancel = true;
-                    Hide();
-                }
-            };
-        }
-
-        public void ForceClose()
-        {
-            allowRealClose = true;
-            try { refreshTimer.Stop(); Close(); } catch { }
-        }
-
-        public void RefreshUi()
-        {
-            TelemetrySnapshot snap = app.GetSnapshot();
-            bool effOff = app.IsEffectiveOff;
-            lblHeaderBadge.Text = snap.MasterStatus.ToUpperInvariant();
-            lblHeaderBadge.BackColor = effOff ? Color.FromArgb(120, 48, 60) : Cyan;
-            lblHeaderBadge.ForeColor = effOff ? Ice : BgDark;
-
-            string curLayout = TrofeoConfSync.GetActiveValue("layout", "default");
-            string curBri = TrofeoConfSync.GetActiveValue("brightness", app.cfg.Brightness.ToString(CultureInfo.InvariantCulture));
-            string curProfile = TrofeoConfSync.GetActiveProfile();
-            string coreNote = app.Core != null ? app.Core.LastNote : "Stopped";
-
-            lblTrofeoInfo.Text = string.Format(
-                "Status: {0}\nActive Layout: {1}   |   Brightness: {2}%\nFPS Target: {3} idle / {4} active\nProfile Override: {5}",
-                coreNote, curLayout, curBri, app.cfg.IdleFps, app.cfg.ActiveFps, curProfile);
-
-            lblLovingInfo.Text = string.Format(
-                "Status: {0}\nRotation: {1}   |   Brightness: {2}%\nFPS Target: {3} idle / {4} active\nPawnIO Driver: {5}",
-                snap.LovingcoolStatus,
-                app.cfg.Rotate < 0 ? "Auto" : (app.cfg.Rotate + "\u00b0"),
-                app.cfg.Brightness, app.cfg.IdleFps, app.cfg.ActiveFps,
-                string.IsNullOrEmpty(snap.PawnStatus) ? "N/A" : snap.PawnStatus);
-
-            lblTelemetry.Text = string.Format(
-                "CPU ({0}): {1:0}%  ·  {2:0.0}\u00b0C  ·  {3:0.0}W  ·  {4:0.00} GHz\n" +
-                "GPU ({5}): {6:0}% raw (WPE {7:0}% -> Game {8:0}%)  ·  {9:0}\u00b0C / HS {10:0}\u00b0C  ·  {11:0}W\n" +
-                "RAM: {12:0.0}/{13:0.0} GB ({14:0}%)  ·  FPS: {15}  ·  Media: {16}",
-                snap.CpuName, snap.CpuLoad, snap.CpuTemp, snap.CpuPower, snap.CpuGhz,
-                snap.GpuName, snap.GpuLoad, snap.WallpaperGpuLoad, snap.EffectiveGpuLoad, snap.GpuTemp, snap.GpuHotspot, snap.GpuPower,
-                snap.RamUsedGb, snap.RamTotalGb, snap.RamPercent,
-                snap.GameFps > 0f ? string.Format("{0:0} ({1})", snap.GameFps, snap.GameTitle) : "0 (No active game)",
-                snap.MediaSummary);
-
-            string activeKey = app.IsManualScreenOff ? "off" : app.cfg.Mode;
-            for (int i = 0; i < modeButtons.Length; i++)
-            {
-                bool on = string.Equals(modeKeys[i], activeKey, StringComparison.OrdinalIgnoreCase);
-                modeButtons[i].BackColor = on ? Cyan : Color.FromArgb(11, 34, 48);
-                modeButtons[i].ForeColor = on ? BgDark : Ice;
-            }
-
-            suppressEvents = true;
-            try
-            {
-                if (!cmbLayout.Focused)
-                {
-                    int idx = cmbLayout.FindStringExact(curLayout);
-                    if (idx >= 0 && cmbLayout.SelectedIndex != idx) cmbLayout.SelectedIndex = idx;
-                }
-                if (!cmbRotate.Focused)
-                {
-                    int[] rots = { -1, 0, 90, 180, 270 };
-                    int rIdx = Array.IndexOf(rots, app.cfg.Rotate);
-                    if (rIdx >= 0 && cmbRotate.SelectedIndex != rIdx) cmbRotate.SelectedIndex = rIdx;
-                }
-                if (!draggingBrightness && trkBrightness.Value != app.cfg.Brightness)
-                {
-                    trkBrightness.Value = Math.Max(10, Math.Min(100, app.cfg.Brightness));
-                    lblBrightnessVal.Text = trkBrightness.Value + "%";
-                }
-                if (!numIdleFps.Focused) numIdleFps.Value = Math.Max(1, Math.Min(30, app.cfg.IdleFps));
-                if (!numActiveFps.Focused) numActiveFps.Value = Math.Max(5, Math.Min(30, app.cfg.ActiveFps));
-                chkSleepSync.Checked = app.cfg.SyncMonitorSleep;
-            }
-            finally
-            {
-                suppressEvents = false;
-            }
-        }
-
-        Panel AddCard(int x, int y, int w, int h, string heading)
-        {
-            var p = new Panel { Location = new Point(x, y), Size = new Size(w, h), BackColor = CardBg };
-            p.Paint += (s, e) =>
-            {
-                using (var pen = new Pen(CardBorder, 1f))
-                    e.Graphics.DrawRectangle(pen, 0, 0, p.Width - 1, p.Height - 1);
-            };
-            AddLabel(p, heading, 8.5f, FontStyle.Bold, Cyan, 12, 8, w - 24, 18);
-            Controls.Add(p);
-            return p;
-        }
-
-        static Label AddLabel(Control parent, string text, float size, FontStyle style, Color color, int x, int y, int w, int h)
-        {
-            var l = new Label
-            {
-                Text = text,
-                Font = new Font("Segoe UI", size, style),
-                ForeColor = color,
-                Location = new Point(x, y),
-                Size = new Size(w, h)
-            };
-            parent.Controls.Add(l);
-            return l;
-        }
-
-        static Button MakeButton(string text, int x, int y, int w, int h, EventHandler onClick)
-        {
-            var b = new Button
-            {
-                Text = text,
-                Location = new Point(x, y),
-                Size = new Size(w, h),
-                FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(11, 34, 48),
-                ForeColor = Ice,
-                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-                Cursor = Cursors.Hand
-            };
-            b.FlatAppearance.BorderColor = CardBorder;
-            b.FlatAppearance.BorderSize = 1;
-            b.Click += onClick;
-            return b;
-        }
-
-        static NumericUpDown MakeNumeric(int x, int y, int w, int min, int max)
-        {
-            return new NumericUpDown
-            {
-                Location = new Point(x, y),
-                Size = new Size(w, 24),
-                Minimum = min,
-                Maximum = max,
-                BackColor = BgDark,
-                ForeColor = Ice,
-                BorderStyle = BorderStyle.FixedSingle
-            };
-        }
-    }
 
     // =========================================================================
     // LOVINGCOOL SERIAL DRIVER (USB-CDC VID_33C3, 2,000,000 baud, 55 AA protocol)
@@ -2732,6 +2736,7 @@ namespace LovingcoolLcd
     class HardwareSensors : IDisposable
     {
         public string CpuName = "AMD RYZEN 5 5600";
+        public string CpuShortName = "5600";
         public string GpuName = "GPU";
         public string GpuShortName = "GPU";
         public float CpuLoad;
@@ -2747,6 +2752,18 @@ namespace LovingcoolLcd
         public float RamUsedGb;
         public float RamTotalGb;
         public float RamPercent;
+        public float NetDownKbps;
+        public float NetUpKbps;
+        public float DiskReadMbps;
+        public float DiskWriteMbps;
+        public readonly WeatherFetcher Weather = new WeatherFetcher();
+
+        IntPtr pdhIoQuery = IntPtr.Zero;
+        IntPtr pdhNetRx = IntPtr.Zero;
+        IntPtr pdhNetTx = IntPtr.Zero;
+        IntPtr pdhDiskRead = IntPtr.Zero;
+        IntPtr pdhDiskWrite = IntPtr.Zero;
+        bool pdhIoPrimed;
 
         // Gaming telemetry
         public bool IsForegroundGame;
@@ -2852,38 +2869,25 @@ namespace LovingcoolLcd
             return FormatGpuBadge(reg);
         }
 
-        public static void SyncLayoutGpuLabel(string gpuShortName)
+        static void DetectCpuNames(out string fullName, out string shortName)
         {
-            if (string.IsNullOrWhiteSpace(gpuShortName)) return;
+            fullName = "CPU";
+            shortName = "CPU";
             try
             {
-                string layoutPath = Path.Combine(AppPaths.TrofeoDir, "layouts", "lovingcool-cyan.layout");
-                if (!File.Exists(layoutPath)) return;
-                string[] lines = File.ReadAllLines(layoutPath, Encoding.UTF8);
-                bool inGpuCard = false;
-                bool changed = false;
-                for (int i = 0; i < lines.Length; i++)
+                using (var k = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0"))
                 {
-                    string t = lines[i].Trim();
-                    if (t.StartsWith("# --- CARD 3: GPU", StringComparison.OrdinalIgnoreCase))
-                    {
-                        inGpuCard = true;
-                        continue;
-                    }
-                    if (inGpuCard && t.StartsWith("# --- CARD", StringComparison.OrdinalIgnoreCase))
-                        break;
-                    if (inGpuCard && t.StartsWith("text x=72.8 y=7.3 ", StringComparison.OrdinalIgnoreCase))
-                    {
-                        string updated = Regex.Replace(lines[i], @"text=""[^""]*""", "text=\"" + gpuShortName + "\"");
-                        if (updated != lines[i])
-                        {
-                            lines[i] = updated;
-                            changed = true;
-                        }
-                        break;
-                    }
+                    if (k == null) return;
+                    string raw = k.GetValue("ProcessorNameString") as string;
+                    if (string.IsNullOrWhiteSpace(raw)) return;
+                    string s = Regex.Replace(raw.Trim(), @"\s+6-Core Processor|\s+\d+-Core Processor|\(R\)|\(TM\)|CPU\s*@.*$", "", RegexOptions.IgnoreCase).Trim();
+                    s = Regex.Replace(s, @"\s+", " ").ToUpperInvariant();
+                    if (s.Length > 0) fullName = s;
+
+                    Match m = Regex.Match(s, @"\b([0-9]{4,5}[A-Z0-9]*|I[3579]-[0-9A-Z]+)\b");
+                    if (m.Success) shortName = m.Groups[1].Value;
+                    else shortName = s.Length > 10 ? s.Substring(0, 10) : s;
                 }
-                if (changed) File.WriteAllLines(layoutPath, lines, new UTF8Encoding(false));
             }
             catch { }
         }
@@ -3063,6 +3067,22 @@ namespace LovingcoolLcd
 
         public HardwareSensors()
         {
+            DetectCpuNames(out CpuName, out CpuShortName);
+
+            try
+            {
+                if (PdhOpenQuery(null, IntPtr.Zero, out pdhIoQuery) == 0)
+                {
+                    PdhAddEnglishCounterW(pdhIoQuery, @"\Network Interface(*)\Bytes Received/sec", IntPtr.Zero, out pdhNetRx);
+                    PdhAddEnglishCounterW(pdhIoQuery, @"\Network Interface(*)\Bytes Sent/sec", IntPtr.Zero, out pdhNetTx);
+                    PdhAddEnglishCounterW(pdhIoQuery, @"\PhysicalDisk(_Total)\Disk Read Bytes/sec", IntPtr.Zero, out pdhDiskRead);
+                    PdhAddEnglishCounterW(pdhIoQuery, @"\PhysicalDisk(_Total)\Disk Write Bytes/sec", IntPtr.Zero, out pdhDiskWrite);
+                    PdhCollectQueryData(pdhIoQuery);
+                    pdhIoPrimed = true;
+                }
+            }
+            catch { CloseIoPdh(); }
+
             try
             {
                 if (ADL2_Main_Control_Create(AdlAllocDelegate, 1, out adlCtx) == 0)
@@ -3345,14 +3365,14 @@ namespace LovingcoolLcd
             // 5. Detect Foreground Game & Window Title
             DetectForegroundGame();
 
-            // 6. Read exact FPS_NOW (RVA 0x7AEF64) from trofeo_lcd_core only while a real game/3D load is active
-            bool allowFps = IsForegroundGame || EffectiveGameGpuLoad >= 20f;
-            int trofeoFps = allowFps ? ReadTrofeoFpsNow() : 0;
-            if (allowFps && trofeoFps > 0)
+            // 6. Read exact live FPS from RTSS (RivaTuner Statistics Server) or AMD ADL2 FrameMetrics
+            bool allowFps = IsForegroundGame || IsGameProcessActive || EffectiveGameGpuLoad >= 20f;
+            float rtssFps = allowFps ? ReadRtssFps() : 0f;
+            if (allowFps && rtssFps > 0f)
             {
-                GameFps = trofeoFps;
+                GameFps = rtssFps;
             }
-            else if (allowFps && driverFps > 0)
+            else if (allowFps && driverFps > 0f)
             {
                 GameFps = driverFps;
             }
@@ -3360,6 +3380,9 @@ namespace LovingcoolLcd
             {
                 GameFps = 0f;
             }
+
+            // 7. Sample Network & Disk I/O via PDH
+            UpdateIoMetrics();
             if (!IsForegroundGame && EffectiveGameGpuLoad < 20f && GameFps <= 0f)
             {
                 GameTitle = "ACTIVE GAME";
@@ -3524,67 +3547,91 @@ namespace LovingcoolLcd
             }
         }
 
-        IntPtr cachedTrofeoHandle = IntPtr.Zero;
-        IntPtr cachedTrofeoFpsAddr = IntPtr.Zero;
-        int cachedTrofeoPid = -1;
-        DateTime lastTrofeoLookup = DateTime.MinValue;
-
-        int ReadTrofeoFpsNow()
+        void CloseIoPdh()
         {
-            // FPS_NOW AtomicU32 in trofeo_lcd v2.22.0 is at RVA 0x7AEF64
-            const int FpsNowRva = 0x7AEF64;
-
-            if (cachedTrofeoHandle != IntPtr.Zero)
+            if (pdhIoQuery != IntPtr.Zero)
             {
-                byte[] buf = new byte[4];
-                IntPtr bytesRead;
-                if (ReadProcessMemory(cachedTrofeoHandle, cachedTrofeoFpsAddr, buf, 4, out bytesRead) && (int)bytesRead == 4)
-                {
-                    int val = BitConverter.ToInt32(buf, 0);
-                    if (val >= 0 && val <= 2000) return val;
-                }
-                CloseHandle(cachedTrofeoHandle);
-                cachedTrofeoHandle = IntPtr.Zero;
-                cachedTrofeoPid = -1;
+                try { PdhCloseQuery(pdhIoQuery); } catch { }
+                pdhIoQuery = IntPtr.Zero;
+                pdhNetRx = pdhNetTx = pdhDiskRead = pdhDiskWrite = IntPtr.Zero;
+                pdhIoPrimed = false;
             }
+        }
 
-            if ((DateTime.UtcNow - lastTrofeoLookup).TotalSeconds < 2.0) return 0;
-            lastTrofeoLookup = DateTime.UtcNow;
-
-            string[] names = { "trofeo_lcd_core" };
-            foreach (string name in names)
+        double SumPdhArray(IntPtr counter)
+        {
+            if (counter == IntPtr.Zero) return 0.0;
+            uint bufSize = 0, itemCount = 0;
+            int st = PdhGetFormattedCounterArrayW(counter, 0x00000200u, ref bufSize, ref itemCount, IntPtr.Zero);
+            if ((uint)st != 0x800007D2u || bufSize == 0 || itemCount == 0) return 0.0;
+            IntPtr buf = Marshal.AllocHGlobal((int)bufSize);
+            try
             {
-                try
+                st = PdhGetFormattedCounterArrayW(counter, 0x00000200u, ref bufSize, ref itemCount, buf);
+                if (st != 0) return 0.0;
+                double sum = 0.0;
+                int sz = Marshal.SizeOf(typeof(PDH_FMT_COUNTERVALUE_ITEM));
+                for (uint i = 0; i < itemCount; i++)
                 {
-                    foreach (Process p in Process.GetProcessesByName(name))
+                    var item = (PDH_FMT_COUNTERVALUE_ITEM)Marshal.PtrToStructure(new IntPtr(buf.ToInt64() + i * sz), typeof(PDH_FMT_COUNTERVALUE_ITEM));
+                    if (item.CStatus == 0 && item.doubleValue > 0.0) sum += item.doubleValue;
+                }
+                return sum;
+            }
+            finally { Marshal.FreeHGlobal(buf); }
+        }
+
+        void UpdateIoMetrics()
+        {
+            if (!pdhIoPrimed || pdhIoQuery == IntPtr.Zero) return;
+            try
+            {
+                if (PdhCollectQueryData(pdhIoQuery) != 0) return;
+                NetDownKbps = (float)(SumPdhArray(pdhNetRx) / 1024.0);
+                NetUpKbps = (float)(SumPdhArray(pdhNetTx) / 1024.0);
+
+                uint type;
+                PDH_FMT_COUNTERVALUE val;
+                if (pdhDiskRead != IntPtr.Zero && PdhGetFormattedCounterValue(pdhDiskRead, 0x00000200u, out type, out val) == 0 && val.CStatus == 0)
+                    DiskReadMbps = (float)Math.Max(0.0, val.doubleValue / (1024.0 * 1024.0));
+                if (pdhDiskWrite != IntPtr.Zero && PdhGetFormattedCounterValue(pdhDiskWrite, 0x00000200u, out type, out val) == 0 && val.CStatus == 0)
+                    DiskWriteMbps = (float)Math.Max(0.0, val.doubleValue / (1024.0 * 1024.0));
+            }
+            catch { }
+        }
+
+        float ReadRtssFps()
+        {
+            try
+            {
+                using (var mmf = MemoryMappedFile.OpenExisting("RTSSSharedMemoryV2", MemoryMappedFileRights.Read))
+                using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
+                {
+                    uint sig = acc.ReadUInt32(0);
+                    if (sig != 0x52545353u) return 0f; // "RTSS"
+                    uint appEntrySize = acc.ReadUInt32(8);
+                    uint appArrOffset = acc.ReadUInt32(12);
+                    uint appArrSize = acc.ReadUInt32(16);
+                    if (appEntrySize < 300 || appArrSize == 0 || appArrSize > 256) return 0f;
+
+                    float bestFps = 0f;
+                    int targetPid = activeGamePid;
+                    for (uint i = 0; i < appArrSize; i++)
                     {
-                        using (p)
-                        {
-                            try
-                            {
-                                if (p.MainModule == null) continue;
-                                if (p.MainModule.ModuleMemorySize < 2 * 1024 * 1024) continue;
-                                IntPtr baseAddr = p.MainModule.BaseAddress;
-                                IntPtr hProc = OpenProcess(0x0010, false, p.Id); // PROCESS_VM_READ
-                                if (hProc == IntPtr.Zero) continue;
-                                cachedTrofeoHandle = hProc;
-                                cachedTrofeoPid = p.Id;
-                                cachedTrofeoFpsAddr = new IntPtr(baseAddr.ToInt64() + FpsNowRva);
-                                byte[] buf = new byte[4];
-                                IntPtr bytesRead;
-                                if (ReadProcessMemory(cachedTrofeoHandle, cachedTrofeoFpsAddr, buf, 4, out bytesRead) && (int)bytesRead == 4)
-                                {
-                                    int val = BitConverter.ToInt32(buf, 0);
-                                    if (val >= 0 && val <= 2000) return val;
-                                }
-                            }
-                            catch { }
-                        }
+                        long off = appArrOffset + (long)i * appEntrySize;
+                        uint pid = acc.ReadUInt32(off);
+                        if (pid == 0) continue;
+                        uint frameTimeUs = acc.ReadUInt32(off + 284);
+                        if (frameTimeUs == 0) continue;
+                        float fps = 1000000.0f / frameTimeUs;
+                        if (fps < 1f || fps > 1500f) continue;
+                        if (targetPid > 0 && pid == (uint)targetPid) return fps;
+                        if (fps > bestFps) bestFps = fps;
                     }
+                    return bestFps;
                 }
-                catch { }
             }
-            return 0;
+            catch { return 0f; }
         }
 
         static int ReadPowerInfoMaxMhz()
@@ -3772,12 +3819,8 @@ namespace LovingcoolLcd
         public void Dispose()
         {
             CloseCpuFreqPdh();
+            CloseIoPdh();
             ClosePdh();
-            if (cachedTrofeoHandle != IntPtr.Zero)
-            {
-                try { CloseHandle(cachedTrofeoHandle); } catch { }
-                cachedTrofeoHandle = IntPtr.Zero;
-            }
             if (pawnHandle != IntPtr.Zero)
             {
                 try { pawnio_close(pawnHandle); } catch { }
@@ -4492,6 +4535,7 @@ namespace LovingcoolLcd
         static readonly Color IceDim = Color.FromArgb(158, 216, 230);
         static readonly Color DarkBase = Color.FromArgb(3, 9, 13);
         static readonly MatrixRain Matrix = new MatrixRain(480, 480, 23);
+        static readonly MatrixRain WideMatrix = new MatrixRain(1920, 462, 42);
         static readonly Dictionary<string, Font> FontCache = new Dictionary<string, Font>();
         static readonly object FontLock = new object();
         public static readonly StringFormat TypoFormat = CreateTypoFormat();
@@ -4555,9 +4599,9 @@ namespace LovingcoolLcd
         static void DrawMusicTextLine(Graphics g, string text, float ptSize, FontStyle style, Color color, int x, int y, int maxWidth, bool isTitle)
         {
             if (string.IsNullOrEmpty(text)) return;
-            if (TrofeoUnicodeMusicBridge.HasNonLatinScript(text))
+            if (TextScriptHelper.HasNonLatinScript(text))
             {
-                string family = TrofeoUnicodeMusicBridge.ContainsKhmer(text) ? "Khmer UI" : "Segoe UI";
+                string family = TextScriptHelper.ContainsKhmer(text) ? "Khmer UI" : "Segoe UI";
                 using (var uf = new Font(family, ptSize * 1.15f, style, GraphicsUnit.Pixel))
                 {
                     int h = (int)Math.Ceiling(ptSize * 1.75f);
@@ -4723,6 +4767,461 @@ namespace LovingcoolLcd
                 }
             }
             return bmp;
+        }
+
+        // =====================================================================
+        // NATIVE WIDE 1920x462 RENDERER (THERMALRIGHT TROFEO VISION 9.16)
+        // =====================================================================
+        public static Bitmap RenderWideFrame(int w, int h, Config cfg, HardwareSensors sensors, MediaReader media, WasapiCava audio, ScreenMode mode)
+        {
+            var bmp = new Bitmap(w, h, PixelFormat.Format24bppRgb);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+
+                if (mode == ScreenMode.Gaming)
+                    RenderWideGaming(g, w, h, cfg.ThemeColor, cfg, sensors);
+                else if (mode == ScreenMode.Music)
+                    RenderWideMusic(g, w, h, cfg.ThemeColor, sensors, media, audio);
+                else
+                    RenderWideDashboard(g, w, h, cfg.ThemeColor, cfg, sensors);
+
+                if (cfg.Brightness < 100)
+                {
+                    int alpha = (int)((100 - cfg.Brightness) * 2.55f);
+                    using (var dim = new SolidBrush(Color.FromArgb(alpha, 0, 0, 0)))
+                        g.FillRectangle(dim, 0, 0, w, h);
+                }
+            }
+            return bmp;
+        }
+
+        static void RenderWideDashboard(Graphics g, int w, int h, Color cyan, Config cfg, HardwareSensors sensors)
+        {
+            Color ringTrack = Color.FromArgb(14, 52, 62);
+            Color hotRed = Color.FromArgb(255, 64, 96);
+
+            g.Clear(DarkBase);
+            WideMatrix.Render(g, cyan, IceWhite, 0.85f);
+            DrawOuterFrame(g, w, h, cyan);
+
+            DateTime now = DateTime.Now;
+            bool is12h = cfg.ClockFormat != "24h";
+            string timeStr = is12h
+                ? now.ToString("h:mm tt", CultureInfo.InvariantCulture).ToUpperInvariant()
+                : now.ToString("HH:mm", CultureInfo.InvariantCulture);
+            string dateStr = now.ToString("dddd, dd MMM yyyy", CultureInfo.InvariantCulture);
+
+            // CARD 1: SYSTEM CLOCK & LOCAL WEATHER
+            Rectangle c1 = new Rectangle(20, 20, 456, 422);
+            DrawHudCard(g, c1, 14, cyan, 165);
+            DrawSmoothText(g, "SYSTEM CLOCK", GetFont("Bahnschrift SemiBold", 15f), cyan, c1.X + 22, c1.Y + 18);
+            Font bigClock = GetFont("Bahnschrift SemiBold", 68f);
+            DrawSmoothTextCentered(g, timeStr, bigClock, Color.FromArgb(55, cyan), c1.X + c1.Width * 0.5f + 2f, c1.Y + 76f);
+            DrawSmoothTextCentered(g, timeStr, bigClock, IceWhite, c1.X + c1.Width * 0.5f, c1.Y + 74f);
+            DrawSmoothTextCentered(g, dateStr, GetFont("Bahnschrift SemiBold", 21f), IceDim, c1.X + c1.Width * 0.5f, c1.Y + 186f);
+
+            using (var divPen = new Pen(Color.FromArgb(75, cyan), 1.5f))
+                g.DrawLine(divPen, c1.X + 24, c1.Y + 252, c1.Right - 24, c1.Y + 252);
+
+            string wTemp, wCity, wCond;
+            sensors.Weather.GetSnapshot(out wTemp, out wCity, out wCond);
+            DrawSmoothText(g, "LOCAL WEATHER", GetFont("Bahnschrift SemiBold", 15f), cyan, c1.X + 22, c1.Y + 272);
+            DrawSmoothText(g, wTemp, GetFont("Bahnschrift SemiBold", 54f), IceWhite, c1.X + 22, c1.Y + 312);
+            DrawSmoothTextRight(g, wCity, GetFont("Bahnschrift SemiBold", 22f), IceDim, c1.Right - 22, c1.Y + 322);
+            if (!string.IsNullOrEmpty(wCond))
+                DrawSmoothTextRight(g, Truncate(wCond, 22), GetFont("Bahnschrift", 17f), Color.FromArgb(145, 210, 222), c1.Right - 22, c1.Y + 362);
+
+            // CARD 2: CPU
+            Rectangle c2 = new Rectangle(494, 20, 456, 422);
+            string cpuCenter = sensors.CpuTemp > 0
+                ? string.Format(CultureInfo.InvariantCulture, "{0:0}\u00b0C", sensors.CpuTemp)
+                : string.Format(CultureInfo.InvariantCulture, "{0:0}%", sensors.CpuLoad);
+            string cpuPow = sensors.CpuPower > 0
+                ? string.Format(CultureInfo.InvariantCulture, "{0:0} W", sensors.CpuPower)
+                : "--";
+            DrawWideHardwareCard(g, c2, "CPU", sensors.CpuName.Replace("AMD ", ""),
+                sensors.CpuLoad, cpuCenter,
+                "LOAD", string.Format(CultureInfo.InvariantCulture, "{0:0}%", sensors.CpuLoad),
+                "POWER", cpuPow,
+                "CLOCK", string.Format(CultureInfo.InvariantCulture, "{0:0.00} GHz", sensors.CpuGhz),
+                "CPU THERMAL", sensors.CpuTemp > 0 ? sensors.CpuTemp : sensors.CpuLoad,
+                sensors.CpuTemp > 0 ? string.Format(CultureInfo.InvariantCulture, "{0:0}\u00b0C", sensors.CpuTemp) : string.Format(CultureInfo.InvariantCulture, "{0:0}%", sensors.CpuLoad),
+                80f, cyan, ringTrack, hotRed);
+
+            // CARD 3: GPU
+            Rectangle c3 = new Rectangle(968, 20, 456, 422);
+            string gpuSubLabel = sensors.GpuHotspot > 0 ? "HOTSPOT" : "CLOCK";
+            string gpuSubVal = sensors.GpuHotspot > 0
+                ? string.Format(CultureInfo.InvariantCulture, "{0:0}\u00b0C", sensors.GpuHotspot)
+                : (sensors.GpuClockMHz > 0 ? string.Format(CultureInfo.InvariantCulture, "{0:0} MHz", sensors.GpuClockMHz) : "--");
+            DrawWideHardwareCard(g, c3, "GPU", sensors.GpuShortName,
+                sensors.GpuLoad, string.Format(CultureInfo.InvariantCulture, "{0:0}\u00b0C", sensors.GpuTemp),
+                "LOAD", string.Format(CultureInfo.InvariantCulture, "{0:0}%", sensors.GpuLoad),
+                "POWER", string.Format(CultureInfo.InvariantCulture, "{0:0} W", sensors.GpuPower),
+                gpuSubLabel, gpuSubVal,
+                "GPU THERMAL", sensors.GpuTemp,
+                string.Format(CultureInfo.InvariantCulture, "{0:0}\u00b0C", sensors.GpuTemp),
+                82f, cyan, ringTrack, hotRed);
+
+            // CARD 4A: MEMORY
+            Rectangle c4a = new Rectangle(1442, 20, 458, 250);
+            DrawHudCard(g, c4a, 14, cyan, 165);
+            DrawSmoothText(g, "MEM", GetFont("Bahnschrift SemiBold", 24f), cyan, c4a.X + 20, c4a.Y + 14);
+            string ramRatio = string.Format(CultureInfo.InvariantCulture, "{0:0.0} / {1:0.0} GB", sensors.RamUsedGb, sensors.RamTotalGb);
+            DrawSmoothTextRight(g, ramRatio, GetFont("Bahnschrift SemiBold", 19f), IceWhite, c4a.Right - 20, c4a.Y + 18);
+
+            Rectangle memArc = new Rectangle(c4a.X + 28, c4a.Y + 62, 128, 128);
+            DrawArcGauge(g, memArc, sensors.RamPercent, cyan, ringTrack, 12f);
+            DrawSmoothTextCentered(g, string.Format(CultureInfo.InvariantCulture, "{0:0}%", sensors.RamPercent),
+                GetFont("Bahnschrift SemiBold", 30f), IceWhite, memArc.X + memArc.Width * 0.5f, memArc.Y + 42f);
+
+            float freeGb = Math.Max(0f, sensors.RamTotalGb - sensors.RamUsedGb);
+            DrawSmoothText(g, "IN USE", GetFont("Bahnschrift SemiBold", 13f), Color.FromArgb(0, 175, 195), c4a.X + 182, c4a.Y + 68);
+            DrawSmoothText(g, string.Format(CultureInfo.InvariantCulture, "{0:0.0} GB", sensors.RamUsedGb), GetFont("Bahnschrift SemiBold", 25f), IceWhite, c4a.X + 182, c4a.Y + 86);
+            DrawSmoothText(g, "AVAILABLE", GetFont("Bahnschrift SemiBold", 13f), Color.FromArgb(0, 175, 195), c4a.X + 182, c4a.Y + 132);
+            DrawSmoothText(g, string.Format(CultureInfo.InvariantCulture, "{0:0.0} GB", freeGb), GetFont("Bahnschrift SemiBold", 25f), IceDim, c4a.X + 182, c4a.Y + 150);
+
+            DrawProgressBar(g, new Rectangle(c4a.X + 22, c4a.Bottom - 36, c4a.Width - 44, 16), sensors.RamPercent,
+                ringTrack, Color.FromArgb(0, 165, 195), cyan, 7);
+
+            // CARD 4B: NETWORK + DISK I/O
+            Rectangle cNet = new Rectangle(1442, 286, 221, 156);
+            DrawHudCard(g, cNet, 14, cyan, 165);
+            DrawSmoothText(g, "NETWORK", GetFont("Bahnschrift SemiBold", 15f), cyan, cNet.X + 16, cNet.Y + 14);
+            string dnStr = sensors.NetDownKbps >= 1024f
+                ? string.Format(CultureInfo.InvariantCulture, "\u2193 {0:0.0} MB/s", sensors.NetDownKbps / 1024f)
+                : string.Format(CultureInfo.InvariantCulture, "\u2193 {0:0} KB/s", sensors.NetDownKbps);
+            string upStr = sensors.NetUpKbps >= 1024f
+                ? string.Format(CultureInfo.InvariantCulture, "\u2191 {0:0.0} MB/s", sensors.NetUpKbps / 1024f)
+                : string.Format(CultureInfo.InvariantCulture, "\u2191 {0:0} KB/s", sensors.NetUpKbps);
+            DrawSmoothText(g, dnStr, GetFont("Bahnschrift SemiBold", 23f), IceWhite, cNet.X + 16, cNet.Y + 52);
+            DrawSmoothText(g, upStr, GetFont("Bahnschrift SemiBold", 23f), IceDim, cNet.X + 16, cNet.Y + 98);
+
+            Rectangle cDisk = new Rectangle(1679, 286, 221, 156);
+            DrawHudCard(g, cDisk, 14, cyan, 165);
+            DrawSmoothText(g, "DISK I/O", GetFont("Bahnschrift SemiBold", 15f), cyan, cDisk.X + 16, cDisk.Y + 14);
+            DrawSmoothText(g, string.Format(CultureInfo.InvariantCulture, "R  {0:0.0} MB/s", sensors.DiskReadMbps),
+                GetFont("Bahnschrift SemiBold", 23f), IceWhite, cDisk.X + 16, cDisk.Y + 52);
+            DrawSmoothText(g, string.Format(CultureInfo.InvariantCulture, "W  {0:0.0} MB/s", sensors.DiskWriteMbps),
+                GetFont("Bahnschrift SemiBold", 23f), IceDim, cDisk.X + 16, cDisk.Y + 98);
+        }
+
+        static void DrawWideHardwareCard(Graphics g, Rectangle card, string title, string model,
+            float ringPct, string centerText,
+            string lbl1, string val1, string lbl2, string val2, string lbl3, string val3,
+            string barLabel, float thermalVal, string barValText, float hotThreshold,
+            Color cyan, Color ringTrack, Color hotRed)
+        {
+            DrawHudCard(g, card, 14, cyan, 165);
+            DrawSmoothText(g, title, GetFont("Bahnschrift SemiBold", 24f), cyan, card.X + 20, card.Y + 14);
+            DrawSmoothTextRight(g, Truncate(model, 18), GetFont("Bahnschrift SemiBold", 17f), IceDim, card.Right - 20, card.Y + 19);
+
+            Color activeAccent = thermalVal >= hotThreshold ? hotRed : cyan;
+            Rectangle arcRect = new Rectangle(card.X + 24, card.Y + 76, 178, 178);
+            DrawArcGauge(g, arcRect, ringPct, activeAccent, ringTrack, 15f);
+
+            Font centerFont = GetFont("Bahnschrift SemiBold", centerText.Length <= 4 ? 38f : 31f);
+            SizeF cSz = MeasureSmoothText(g, centerText, centerFont);
+            DrawSmoothText(g, centerText, centerFont, IceWhite,
+                arcRect.X + arcRect.Width * 0.5f - cSz.Width * 0.5f,
+                arcRect.Y + arcRect.Height * 0.5f - cSz.Height * 0.5f + 2f);
+
+            int rx = card.X + 228;
+            Color subLbl = Color.FromArgb(0, 175, 195);
+            DrawSmoothText(g, lbl1, GetFont("Bahnschrift SemiBold", 13f), subLbl, rx, card.Y + 72);
+            DrawSmoothText(g, val1, GetFont("Bahnschrift SemiBold", 27f), IceWhite, rx, card.Y + 90);
+            DrawSmoothText(g, lbl2, GetFont("Bahnschrift SemiBold", 13f), subLbl, rx, card.Y + 144);
+            DrawSmoothText(g, val2, GetFont("Bahnschrift SemiBold", 27f), IceWhite, rx, card.Y + 162);
+            DrawSmoothText(g, lbl3, GetFont("Bahnschrift SemiBold", 13f), subLbl, rx, card.Y + 216);
+            DrawSmoothText(g, val3, GetFont("Bahnschrift SemiBold", 23f), IceDim, rx, card.Y + 234);
+
+            DrawSmoothText(g, barLabel, GetFont("Bahnschrift SemiBold", 15f), cyan, card.X + 22, card.Y + 324);
+            DrawSmoothTextRight(g, barValText, GetFont("Bahnschrift SemiBold", 20f), IceWhite, card.Right - 22, card.Y + 320);
+
+            float thermalPct = Math.Max(0f, Math.Min(100f, ((thermalVal - 25f) / 70f) * 100f));
+            DrawProgressBar(g, new Rectangle(card.X + 22, card.Y + 358, card.Width - 44, 24), thermalPct,
+                ringTrack, Color.FromArgb(0, 165, 195), activeAccent, 10);
+        }
+
+        static void DrawArcGauge(Graphics g, Rectangle arcRect, float pct, Color accent, Color track, float thickness)
+        {
+            using (var trkPen = new Pen(track, thickness) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                g.DrawArc(trkPen, arcRect, 135f, 270f);
+            float sweep = Math.Max(4f, Math.Min(270f, (Math.Max(0f, Math.Min(100f, pct)) / 100f) * 270f));
+            using (var glowPen = new Pen(Color.FromArgb(55, accent), thickness + 5f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                g.DrawArc(glowPen, arcRect, 135f, sweep);
+            using (var valPen = new Pen(accent, thickness) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                g.DrawArc(valPen, arcRect, 135f, sweep);
+        }
+
+        static void DrawCoverFill(Graphics g, Image img, Rectangle dest)
+        {
+            if (img == null || img.Width <= 0 || img.Height <= 0) return;
+            float srcAspect = (float)img.Width / img.Height;
+            float dstAspect = (float)dest.Width / dest.Height;
+            RectangleF srcRect;
+            if (srcAspect > dstAspect)
+            {
+                float cropW = img.Height * dstAspect;
+                srcRect = new RectangleF((img.Width - cropW) * 0.5f, 0f, cropW, img.Height);
+            }
+            else
+            {
+                float cropH = img.Width / dstAspect;
+                srcRect = new RectangleF(0f, (img.Height - cropH) * 0.5f, img.Width, cropH);
+            }
+            g.DrawImage(img, dest, srcRect, GraphicsUnit.Pixel);
+        }
+
+        static void RenderWideMusic(Graphics g, int w, int h, Color cyan, HardwareSensors sensors, MediaReader media, WasapiCava audio)
+        {
+            Color trackBg = Color.FromArgb(16, 48, 60);
+            g.Clear(DarkBase);
+
+            lock (media.CoverLock)
+            {
+                if (media.BlurredBg != null)
+                {
+                    g.DrawImage(media.BlurredBg, 0, 0, w, h);
+                    using (var ov = new SolidBrush(Color.FromArgb(204, 3, 10, 16)))
+                        g.FillRectangle(ov, 0, 0, w, h);
+                }
+            }
+            WideMatrix.Render(g, cyan, IceWhite, 0.55f);
+            DrawOuterFrame(g, w, h, cyan);
+
+            // 1. Left Album Cover (364x364 rounded with glowing cyan border)
+            Rectangle artRect = new Rectangle(40, 49, 364, 364);
+            using (GraphicsPath clipPath = RoundedRect(artRect, 18))
+            {
+                GraphicsState st = g.Save();
+                g.SetClip(clipPath);
+                Bitmap art = null;
+                lock (media.CoverLock) { art = media.CoverArt; }
+                if (art != null)
+                {
+                    lock (media.CoverLock)
+                    {
+                        if (media.CoverArt != null) DrawCoverFill(g, media.CoverArt, artRect);
+                    }
+                }
+                else
+                {
+                    using (var bg = new SolidBrush(Color.FromArgb(8, 28, 38))) g.FillRectangle(bg, artRect);
+                    int cx = artRect.X + artRect.Width / 2;
+                    int cy = artRect.Y + artRect.Height / 2;
+                    using (var discBr = new SolidBrush(Color.FromArgb(20, 26, 30))) g.FillEllipse(discBr, cx - 140, cy - 140, 280, 280);
+                    using (var grvPen = new Pen(Color.FromArgb(55, cyan), 1.5f))
+                    {
+                        g.DrawEllipse(grvPen, cx - 122, cy - 122, 244, 244);
+                        g.DrawEllipse(grvPen, cx - 94, cy - 94, 188, 188);
+                        g.DrawEllipse(grvPen, cx - 66, cy - 66, 132, 132);
+                    }
+                    using (var lblBr = new SolidBrush(cyan)) g.FillEllipse(lblBr, cx - 44, cy - 44, 88, 88);
+                    using (var holeBr = new SolidBrush(Color.Black)) g.FillEllipse(holeBr, cx - 10, cy - 10, 20, 20);
+                }
+                g.Restore(st);
+
+                using (var glowPen = new Pen(Color.FromArgb(70, cyan), 9f)) g.DrawPath(glowPen, clipPath);
+                using (var borderPen = new Pen(cyan, 4f)) g.DrawPath(borderPen, clipPath);
+            }
+
+            // 2. Middle Track Info + Progress Bar
+            int tx = 442;
+            int maxTw = 810;
+            string title = string.IsNullOrEmpty(media.Title) ? "No Track Playing" : media.Title;
+            string artist = string.IsNullOrEmpty(media.Artist) ? "Unknown Artist" : media.Artist;
+            string album = media.Album ?? "";
+
+            if (title != lastMarqueeTitle)
+            {
+                lastMarqueeTitle = title;
+                marqueeStart = DateTime.UtcNow;
+            }
+
+            DrawSmoothText(g, media.IsPlaying ? "\u25cf  NOW PLAYING" : "\u25cb  PAUSED", GetFont("Bahnschrift SemiBold", 18f), cyan, tx, 56f);
+            DrawWideMusicText(g, title, 48f, FontStyle.Bold, IceWhite, tx, 102, maxTw);
+            DrawWideMusicText(g, artist, 30f, FontStyle.Bold, cyan, tx, 178, maxTw);
+            if (!string.IsNullOrEmpty(album) && !string.Equals(album, title, StringComparison.OrdinalIgnoreCase))
+                DrawWideMusicText(g, album, 21f, FontStyle.Regular, IceDim, tx, 228, maxTw);
+
+            int barY = 304, barH = 10;
+            double prog = media.Duration.TotalSeconds > 0.5
+                ? Math.Max(0.0, Math.Min(1.0, media.Position.TotalSeconds / media.Duration.TotalSeconds))
+                : 0.0;
+            DrawProgressBar(g, new Rectangle(tx, barY, maxTw, barH), (float)(prog * 100.0),
+                trackBg, Color.FromArgb(0, 180, 210), cyan, 5);
+
+            int fillW = (int)Math.Round(maxTw * prog);
+            int knobX = tx + fillW;
+            int knobY = barY + barH / 2;
+            using (var glowBr = new SolidBrush(Color.FromArgb(80, cyan))) g.FillEllipse(glowBr, knobX - 13, knobY - 13, 26, 26);
+            using (var knobBr = new SolidBrush(IceWhite)) g.FillEllipse(knobBr, knobX - 7, knobY - 7, 14, 14);
+
+            Font timeFont = GetFont("Bahnschrift SemiBold", 20f);
+            DrawSmoothText(g, FormatTime(media.Position), timeFont, IceWhite, tx, barY + 20f);
+            DrawSmoothTextRight(g, FormatTime(media.Duration), timeFont, IceWhite, tx + maxTw, barY + 20f);
+
+            string statsLine = sensors.CpuTemp > 0
+                ? string.Format(CultureInfo.InvariantCulture, "CPU {0:0}%  {1:0}\u00b0C    \u00b7    GPU {2:0}%  {3:0}\u00b0C    \u00b7    RAM {4:0.0} GB",
+                    sensors.CpuLoad, sensors.CpuTemp, sensors.GpuLoad, sensors.GpuTemp, sensors.RamUsedGb)
+                : string.Format(CultureInfo.InvariantCulture, "CPU {0:0}%    \u00b7    GPU {1:0}%  {2:0}\u00b0C    \u00b7    RAM {3:0.0}/{4:0} GB",
+                    sensors.CpuLoad, sensors.GpuLoad, sensors.GpuTemp, sensors.RamUsedGb, sensors.RamTotalGb);
+            DrawSmoothText(g, statsLine, GetFont("Bahnschrift SemiBold", 16f), IceDim, tx, 392f);
+
+            // 3. Right Live 25 FPS CAVA Music Visualizer (48 bars + floating #E6FFFF peak caps)
+            Rectangle specCard = new Rectangle(1292, 46, 588, 370);
+            DrawHudCard(g, specCard, 16, cyan, 148);
+
+            float sx = specCard.X + 18f, sy = specCard.Y + 20f, sw = specCard.Width - 36f, sh = specCard.Height - 36f;
+            int nBars = Math.Min(48, audio.NumBars);
+            float pitch = sw / Math.Max(1, nBars);
+            float bw = Math.Max(4f, pitch - 3.2f);
+
+            using (var barGrad = new LinearGradientBrush(new RectangleF(sx, sy, sw, sh), IceWhite, Color.FromArgb(0, 125, 148), 90f))
+            using (var peakBr = new SolidBrush(IceWhite))
+            {
+                barGrad.InterpolationColors = new ColorBlend(3)
+                {
+                    Colors = new[] { Color.FromArgb(165, 255, 255), cyan, Color.FromArgb(0, 110, 130) },
+                    Positions = new[] { 0.0f, 0.25f, 1.0f }
+                };
+
+                for (int i = 0; i < nBars; i++)
+                {
+                    int srcIdx = (int)((i / (float)nBars) * audio.NumBars);
+                    float val = audio.Bars[srcIdx];
+                    float pk = Math.Max(val, audio.Peaks[srcIdx]);
+                    float bx = sx + i * pitch;
+                    float bh = Math.Max(4f, val * (sh - 12f));
+                    float by = sy + sh - bh;
+                    g.FillRectangle(barGrad, bx, by, bw, bh);
+
+                    if (pk > 0.02f)
+                    {
+                        float pkh = Math.Max(4f, pk * (sh - 12f));
+                        float pky = Math.Max(sy, sy + sh - pkh - 5f);
+                        g.FillRectangle(peakBr, bx, pky, bw, 4f);
+                    }
+                }
+            }
+        }
+
+        static void DrawWideMusicText(Graphics g, string text, float pxSize, FontStyle style, Color color, int x, int y, int maxWidth)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            if (TextScriptHelper.HasNonLatinScript(text))
+            {
+                string family = TextScriptHelper.ContainsKhmer(text) ? "Khmer UI" : "Segoe UI";
+                using (var uf = new Font(family, pxSize, style, GraphicsUnit.Pixel))
+                {
+                    int h = (int)Math.Ceiling(pxSize * 1.65f);
+                    TextFormatFlags tff = TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+                    TextRenderer.DrawText(g, text, uf, new Rectangle(x, y, maxWidth, h), color, tff);
+                }
+                return;
+            }
+            string latFamily = style == FontStyle.Bold ? "Bahnschrift SemiBold" : "Bahnschrift";
+            DrawSmoothMarquee(g, text, GetFont(latFamily, pxSize * 0.85f), color, x, y, maxWidth);
+        }
+
+        static void RenderWideGaming(Graphics g, int w, int h, Color cyan, Config cfg, HardwareSensors sensors)
+        {
+            Color barTrack = Color.FromArgb(14, 48, 58);
+            Color cyanDim = Color.FromArgb(0, 175, 195);
+            g.Clear(DarkBase);
+            WideMatrix.Render(g, cyan, IceWhite, 0.72f);
+            DrawOuterFrame(g, w, h, cyan);
+
+            // LEFT HERO CARD: GAME TITLE + LIVE FPS / GPU TELEMETRY CHART
+            Rectangle heroCard = new Rectangle(20, 20, 1020, 422);
+            DrawHudCard(g, heroCard, 14, cyan, 168);
+
+            string title = string.IsNullOrEmpty(sensors.GameTitle) ? "ACTIVE GAME" : sensors.GameTitle;
+            DrawSmoothText(g, "\u25cf  " + Truncate(title, 28), GetFont("Bahnschrift SemiBold", 24f), cyan, heroCard.X + 24, heroCard.Y + 18);
+            TimeSpan elapsed = DateTime.UtcNow - sensors.GameStartTime;
+            if (elapsed.TotalSeconds < 0) elapsed = TimeSpan.Zero;
+            string dur = string.Format("{0:00}:{1:00}:{2:00}", (int)elapsed.TotalHours, elapsed.Minutes, elapsed.Seconds);
+            DrawSmoothTextRight(g, "SESSION  " + dur, GetFont("Bahnschrift SemiBold", 19f), IceDim, heroCard.Right - 24, heroCard.Y + 22);
+
+            bool hasFps = sensors.GameFps > 0f;
+            int fpsVal = (int)Math.Round(sensors.GameFps);
+            string heroNum = hasFps
+                ? fpsVal.ToString(CultureInfo.InvariantCulture)
+                : string.Format(CultureInfo.InvariantCulture, "{0:0}%", sensors.GpuLoad);
+            string heroUnit = hasFps ? "FPS" : "GPU LOAD";
+
+            Font giantFont = GetFont("Bahnschrift SemiBold", 82f);
+            DrawSmoothText(g, heroNum, giantFont, Color.FromArgb(55, cyan), heroCard.X + 28, heroCard.Y + 64);
+            DrawSmoothText(g, heroNum, giantFont, IceWhite, heroCard.X + 26, heroCard.Y + 62);
+            SizeF heroSz = MeasureSmoothText(g, heroNum, giantFont);
+            DrawSmoothText(g, heroUnit, GetFont("Bahnschrift SemiBold", 24f), cyan, heroCard.X + 34 + heroSz.Width, heroCard.Y + 114);
+
+            // Right side of top hero: AVG / MIN / MAX
+            int minV = 9999, maxV = 0, sumV = 0, cntV = 0;
+            List<float> hist = hasFps ? sensors.FpsHistory : sensors.GpuHistory;
+            foreach (float f in hist)
+            {
+                int iv = (int)Math.Round(f);
+                if (iv > 0) { if (iv < minV) minV = iv; if (iv > maxV) maxV = iv; sumV += iv; cntV++; }
+            }
+            int avgV = cntV > 0 ? sumV / cntV : 0;
+            int statX = heroCard.Right - 360;
+            DrawSmoothText(g, "AVG", GetFont("Bahnschrift SemiBold", 14f), cyanDim, statX, heroCard.Y + 76);
+            DrawSmoothText(g, cntV > 0 ? avgV.ToString() : "--", GetFont("Bahnschrift SemiBold", 32f), IceWhite, statX, heroCard.Y + 98);
+            DrawSmoothText(g, "MIN", GetFont("Bahnschrift SemiBold", 14f), cyanDim, statX + 115, heroCard.Y + 76);
+            DrawSmoothText(g, cntV > 0 ? minV.ToString() : "--", GetFont("Bahnschrift SemiBold", 32f), IceWhite, statX + 115, heroCard.Y + 98);
+            DrawSmoothText(g, "MAX", GetFont("Bahnschrift SemiBold", 14f), cyanDim, statX + 230, heroCard.Y + 76);
+            DrawSmoothText(g, cntV > 0 ? maxV.ToString() : "--", GetFont("Bahnschrift SemiBold", 32f), IceWhite, statX + 230, heroCard.Y + 98);
+
+            // Live 60s Telemetry Graph
+            int gx = heroCard.X + 26, gy = heroCard.Y + 188, gw = heroCard.Width - 52, gh = 208;
+            using (var gridPen = new Pen(Color.FromArgb(40, cyan), 1f))
+            {
+                for (int r = 0; r <= 4; r++)
+                {
+                    int ly = gy + (int)(gh * r / 4.0);
+                    g.DrawLine(gridPen, gx, ly, gx + gw, ly);
+                }
+            }
+            float graphMax = hasFps ? Math.Max(144f, maxV * 1.15f) : 100f;
+            DrawSparklineRange(g, gx, gy, gw, gh, hist, 0f, graphMax, cyan, 70);
+            DrawSmoothText(g, hasFps ? "LIVE FPS HISTORY (60S)" : "LIVE GPU UTILIZATION HISTORY (60S)",
+                GetFont("Bahnschrift SemiBold", 13f), cyanDim, gx + 4, gy + gh + 6);
+
+            // RIGHT STACK: 3 WIDE HARDWARE TELEMETRY CARDS
+            int rx = 1058, rw = 842;
+            string gpuSub = sensors.GpuHotspot > 0
+                ? string.Format(CultureInfo.InvariantCulture, "{0:0}\u00b0C   HOT {1:0}\u00b0C   {2:0} W", sensors.GpuTemp, sensors.GpuHotspot, sensors.GpuPower)
+                : string.Format(CultureInfo.InvariantCulture, "{0:0}\u00b0C   {1:0} MHz   {2:0} W", sensors.GpuTemp, sensors.GpuClockMHz, sensors.GpuPower);
+            DrawWideTelemetryCard(g, new Rectangle(rx, 20, rw, 130), "GPU  ·  " + sensors.GpuShortName,
+                string.Format(CultureInfo.InvariantCulture, "{0:0}%", sensors.GpuLoad), sensors.GpuLoad, gpuSub, cyan, barTrack);
+
+            string cpuSub = sensors.CpuTemp > 0
+                ? string.Format(CultureInfo.InvariantCulture, "{0:0}\u00b0C   {1:0} W   {2:0.00} GHz", sensors.CpuTemp, sensors.CpuPower, sensors.CpuGhz)
+                : string.Format(CultureInfo.InvariantCulture, "{0:0.00} GHz", sensors.CpuGhz);
+            DrawWideTelemetryCard(g, new Rectangle(rx, 166, rw, 130), "CPU  ·  " + sensors.CpuShortName,
+                string.Format(CultureInfo.InvariantCulture, "{0:0}%", sensors.CpuLoad), sensors.CpuLoad, cpuSub, cyan, barTrack);
+
+            float freeGb = Math.Max(0f, sensors.RamTotalGb - sensors.RamUsedGb);
+            DrawWideTelemetryCard(g, new Rectangle(rx, 312, rw, 130), "MEMORY",
+                string.Format(CultureInfo.InvariantCulture, "{0:0}%", sensors.RamPercent), sensors.RamPercent,
+                string.Format(CultureInfo.InvariantCulture, "{0:0.0} / {1:0.0} GB   (FREE {2:0.0} GB)", sensors.RamUsedGb, sensors.RamTotalGb, freeGb),
+                cyan, barTrack);
+        }
+
+        static void DrawWideTelemetryCard(Graphics g, Rectangle rect, string label, string pctText, float pctVal, string detail, Color cyan, Color barTrack)
+        {
+            DrawHudCard(g, rect, 14, cyan, 168);
+            DrawSmoothText(g, label, GetFont("Bahnschrift SemiBold", 24f), cyan, rect.X + 22, rect.Y + 14);
+            DrawSmoothTextRight(g, pctText, GetFont("Bahnschrift SemiBold", 34f), IceWhite, rect.Right - 22, rect.Y + 10);
+            DrawSmoothText(g, detail, GetFont("Bahnschrift SemiBold", 20f), IceDim, rect.X + 22, rect.Y + 56);
+            DrawProgressBar(g, new Rectangle(rect.X + 22, rect.Bottom - 32, rect.Width - 44, 16), pctVal,
+                barTrack, Color.FromArgb(0, 165, 195), cyan, 7);
         }
 
         static void DrawOuterFrame(Graphics g, int w, int h, Color cyan)
@@ -5063,7 +5562,7 @@ namespace LovingcoolLcd
                 ? string.Format(CultureInfo.InvariantCulture, "{0:0.00} GHz", sensors.CpuGhz)
                 : "6 CORES";
 
-            DrawHardwareCard(g, cpuCard, "CPU", "5600",
+            DrawHardwareCard(g, cpuCard, "CPU", sensors.CpuShortName,
                 sensors.CpuLoad, cpuCenter, cpuLine1, cpuLine2, cyan, ringTrack);
 
             string gpuLine2 = sensors.GpuHotspot > 0

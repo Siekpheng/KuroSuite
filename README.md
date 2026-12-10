@@ -7,13 +7,12 @@ A lightweight, native Windows (`#00FFFF` cyberpunk cyan) hardware display and au
 ## Apps Included
 
 ### 1. **KuroHUD** (`KuroHUD/`)
-Unified controller for dual case LCD screens + GPU RGB sleep synchronization:
-- **Thermalright Trofeo (`1920×462` USB `0416:5408`)** + **Lovingcool AIO (`480×480` USB-CDC serial)** managed from a single tray icon and dark-cyan Control Center (`--ui`).
-- **Custom Cyan Matrix HUD (`lovingcool-cyan.layout`)** with circular gauges, synced `15 FPS` idle / `25 FPS` active frame rates, and smooth `550ms` frosted-blur transitions on the Lovingcool display.
-- **Accurate Unified Gaming Mode Sync:** Excludes Wallpaper Engine GPU load via PDH and keeps both screens in 1:1 Gaming Mode lockstep without false triggers.
-- **Full Unicode / Khmer Music Support:** Automatically detects non-Latin tracks (Khmer, Thai, Japanese, Korean, Chinese, Arabic, etc.) and renders properly shaped track cards via Windows Uniscribe (`TextRenderer`) while keeping live 25 FPS Cava spectrum bars active.
-- **Auto Monitor-Sleep Sync (Twinkle Tray / Windows Display Power):** Automatically turns off both case screens **and** your **Sapphire NITRO+ RX 6700 XT** GPU RGB (directly via AMD ADL2 OEM I2C `0x28`, zero SignalRGB conflict) when your main monitor turns off, and restores everything when you wake the monitor.
-- **USB Auto-Recovery:** Automatically cycles the stalled USB hub port (`IOCTL_USB_HUB_CYCLE_PORT`) if the Thermalright WinUSB endpoint ever times out.
+A 100% standalone, native pure-C# dual case LCD engine (zero external `trofeo_lcd` binaries, zero `.layout`/`.profile` wrappers):
+- **Native Hardware Drivers Built-In:** Directly drives both the **Thermalright Trofeo Vision 9.16 (`1920×462` WinUSB `0416:5408` LY bulk protocol)** and **Lovingcool AIO (`480×480` USB-CDC serial)** in parallel from a single `KuroHUD.exe` + dark-cyan Control Center (`--ui`).
+- **Unified Cyberpunk `#00FFFF` Glass Theme on Both Displays:** Synced `15 FPS` idle / `25 FPS` active refresh rates, smooth frosted-blur transitions, live local weather (`wttr.in`), live Network & Disk I/O, auto-detected CPU & GPU (NVIDIA NVML + AMD ADL2 + Ryzen PawnIO).
+- **Native Music Card + Live 25 FPS CAVA Visualizer (Full Unicode / Khmer Support):** Renders album cover, properly shaped Khmer/Unicode/Latin track metadata (`Khmer UI` / `Segoe UI` via Windows Uniscribe), progress bar, and live 25 FPS WASAPI loopback FFT bars natively on **both** displays — never drops to a bare spectrum screen.
+- **Process-Locked Gaming Mode:** Locks both screens into Gaming Telemetry (live RTSS/ADL FPS + 60s graph + GPU/CPU/RAM cards) while a game process (e.g. Wuthering Waves, Valorant, Steam/Epic/Riot titles) is running, even when GPU usage drops in menus or loading screens, while excluding Wallpaper Engine GPU load.
+- **Auto Monitor-Sleep Sync (Twinkle Tray / Windows Display Power):** Automatically blanks both case screens on monitor-off or Windows sleep and restores them immediately on wake.
 
 ![KuroHUD Control Center](docs/kurohud_control_center.png)
 
