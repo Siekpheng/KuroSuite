@@ -64,6 +64,9 @@ function Register-KuroHudTask {
         }
         Start-ScheduledTask -TaskName $taskName
         Write-Host "  - Started native KuroHUD from $TargetExe" -ForegroundColor Green
+    } else {
+        Start-ScheduledTask -TaskName $taskName
+        Write-Host "  - Started native KuroHUD from $TargetExe" -ForegroundColor Green
     }
 }
 

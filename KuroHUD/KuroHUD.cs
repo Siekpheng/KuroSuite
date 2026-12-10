@@ -4816,27 +4816,27 @@ namespace KuroHUD
             string dateStr = now.ToString("ddd, dd MMM yyyy", CultureInfo.InvariantCulture).ToUpperInvariant();
 
             // CARD 1: SYSTEM CLOCK & LOCAL WEATHER
-            Rectangle c1 = new Rectangle(16, 16, 460, 430);
-            DrawHudCard(g, c1, 14, cyan, 175);
-            DrawSmoothText(g, "SYSTEM CLOCK", GetFont("Bahnschrift SemiBold", 20f), cyan, c1.X + 20, c1.Y + 14);
-            Font bigClock = GetFont("Bahnschrift SemiBold", 82f);
-            DrawSmoothTextCentered(g, timeStr, bigClock, Color.FromArgb(55, cyan), c1.X + c1.Width * 0.5f + 2f, c1.Y + 60f);
-            DrawSmoothTextCentered(g, timeStr, bigClock, IceWhite, c1.X + c1.Width * 0.5f, c1.Y + 58f);
-            DrawSmoothTextCentered(g, dateStr, GetFont("Bahnschrift SemiBold", 26f), IceDim, c1.X + c1.Width * 0.5f, c1.Y + 180f);
+            Rectangle c1 = new Rectangle(14, 14, 462, 434);
+            DrawHudCard(g, c1, 14, cyan, 178);
+            DrawSmoothText(g, "SYSTEM CLOCK", GetFont("Bahnschrift SemiBold", 23f), cyan, c1.X + 18, c1.Y + 12);
+            Font bigClock = GetFont("Bahnschrift SemiBold", 92f);
+            DrawSmoothTextCentered(g, timeStr, bigClock, Color.FromArgb(55, cyan), c1.X + c1.Width * 0.5f + 2f, c1.Y + 52f);
+            DrawSmoothTextCentered(g, timeStr, bigClock, IceWhite, c1.X + c1.Width * 0.5f, c1.Y + 50f);
+            DrawSmoothTextCentered(g, dateStr, GetFont("Bahnschrift SemiBold", 30f), IceDim, c1.X + c1.Width * 0.5f, c1.Y + 180f);
 
-            using (var divPen = new Pen(Color.FromArgb(85, cyan), 1.8f))
-                g.DrawLine(divPen, c1.X + 20, c1.Y + 236, c1.Right - 20, c1.Y + 236);
+            using (var divPen = new Pen(Color.FromArgb(85, cyan), 2f))
+                g.DrawLine(divPen, c1.X + 18, c1.Y + 234, c1.Right - 18, c1.Y + 234);
 
             string wTemp, wCity, wCond;
             sensors.Weather.GetSnapshot(out wTemp, out wCity, out wCond);
-            DrawSmoothText(g, "LOCAL WEATHER", GetFont("Bahnschrift SemiBold", 20f), cyan, c1.X + 20, c1.Y + 252);
-            DrawSmoothText(g, wTemp, GetFont("Bahnschrift SemiBold", 68f), IceWhite, c1.X + 20, c1.Y + 296);
-            DrawSmoothTextRight(g, Truncate(wCity, 14), GetFont("Bahnschrift SemiBold", 28f), IceWhite, c1.Right - 20, c1.Y + 306);
+            DrawSmoothText(g, "LOCAL WEATHER", GetFont("Bahnschrift SemiBold", 23f), cyan, c1.X + 18, c1.Y + 248);
+            DrawSmoothText(g, wTemp, GetFont("Bahnschrift SemiBold", 76f), IceWhite, c1.X + 18, c1.Y + 294);
+            DrawSmoothTextRight(g, Truncate(wCity, 12), GetFont("Bahnschrift SemiBold", 32f), IceWhite, c1.Right - 18, c1.Y + 302);
             if (!string.IsNullOrEmpty(wCond))
-                DrawSmoothTextRight(g, Truncate(wCond, 18), GetFont("Bahnschrift SemiBold", 22f), IceDim, c1.Right - 20, c1.Y + 356);
+                DrawSmoothTextRight(g, Truncate(wCond, 16), GetFont("Bahnschrift SemiBold", 25f), IceDim, c1.Right - 18, c1.Y + 356);
 
             // CARD 2: CPU
-            Rectangle c2 = new Rectangle(492, 16, 460, 430);
+            Rectangle c2 = new Rectangle(490, 14, 462, 434);
             string cpuCenter = sensors.CpuTemp > 0
                 ? string.Format(CultureInfo.InvariantCulture, "{0:0}\u00b0C", sensors.CpuTemp)
                 : string.Format(CultureInfo.InvariantCulture, "{0:0}%", sensors.CpuLoad);
@@ -4853,7 +4853,7 @@ namespace KuroHUD
                 80f, cyan, ringTrack, hotRed);
 
             // CARD 3: GPU
-            Rectangle c3 = new Rectangle(968, 16, 460, 430);
+            Rectangle c3 = new Rectangle(966, 14, 462, 434);
             string gpuSubLabel = sensors.GpuHotspot > 0 ? "HOTSPOT" : "CLOCK";
             string gpuSubVal = sensors.GpuHotspot > 0
                 ? string.Format(CultureInfo.InvariantCulture, "{0:0}\u00b0C", sensors.GpuHotspot)
@@ -4868,46 +4868,50 @@ namespace KuroHUD
                 82f, cyan, ringTrack, hotRed);
 
             // CARD 4A: MEMORY
-            Rectangle c4a = new Rectangle(1444, 16, 460, 254);
-            DrawHudCard(g, c4a, 14, cyan, 175);
-            DrawSmoothText(g, "MEM", GetFont("Bahnschrift SemiBold", 30f), cyan, c4a.X + 18, c4a.Y + 10);
+            Rectangle c4a = new Rectangle(1442, 14, 464, 258);
+            DrawHudCard(g, c4a, 14, cyan, 178);
+            DrawSmoothText(g, "MEM", GetFont("Bahnschrift SemiBold", 34f), cyan, c4a.X + 16, c4a.Y + 8);
             string ramRatio = string.Format(CultureInfo.InvariantCulture, "{0:0.0} / {1:0.0} GB", sensors.RamUsedGb, sensors.RamTotalGb);
-            DrawSmoothTextRight(g, ramRatio, GetFont("Bahnschrift SemiBold", 24f), IceWhite, c4a.Right - 18, c4a.Y + 14);
+            DrawSmoothTextRight(g, ramRatio, GetFont("Bahnschrift SemiBold", 27f), IceWhite, c4a.Right - 16, c4a.Y + 12);
 
-            Rectangle memArc = new Rectangle(c4a.X + 20, c4a.Y + 56, 142, 142);
-            DrawArcGauge(g, memArc, sensors.RamPercent, cyan, ringTrack, 14f);
-            DrawSmoothTextCentered(g, string.Format(CultureInfo.InvariantCulture, "{0:0}%", sensors.RamPercent),
-                GetFont("Bahnschrift SemiBold", 38f), IceWhite, memArc.X + memArc.Width * 0.5f, memArc.Y + 42f);
+            Rectangle memArc = new Rectangle(c4a.X + 18, c4a.Y + 56, 148, 148);
+            DrawArcGauge(g, memArc, sensors.RamPercent, cyan, ringTrack, 16f);
+            string memPctStr = string.Format(CultureInfo.InvariantCulture, "{0:0}%", sensors.RamPercent);
+            Font memPctFont = GetFont("Bahnschrift SemiBold", 44f);
+            SizeF mSz = MeasureSmoothText(g, memPctStr, memPctFont);
+            DrawSmoothText(g, memPctStr, memPctFont, IceWhite,
+                memArc.X + memArc.Width * 0.5f - mSz.Width * 0.5f,
+                memArc.Y + memArc.Height * 0.5f - mSz.Height * 0.5f + 2f);
 
             float freeGb = Math.Max(0f, sensors.RamTotalGb - sensors.RamUsedGb);
-            DrawSmoothText(g, "IN USE", GetFont("Bahnschrift SemiBold", 17f), Color.FromArgb(0, 185, 205), c4a.X + 184, c4a.Y + 56);
-            DrawSmoothText(g, string.Format(CultureInfo.InvariantCulture, "{0:0.0} GB", sensors.RamUsedGb), GetFont("Bahnschrift SemiBold", 34f), IceWhite, c4a.X + 184, c4a.Y + 78);
-            DrawSmoothText(g, "FREE", GetFont("Bahnschrift SemiBold", 17f), Color.FromArgb(0, 185, 205), c4a.X + 184, c4a.Y + 128);
-            DrawSmoothText(g, string.Format(CultureInfo.InvariantCulture, "{0:0.0} GB", freeGb), GetFont("Bahnschrift SemiBold", 34f), IceDim, c4a.X + 184, c4a.Y + 150);
+            DrawSmoothText(g, "IN USE", GetFont("Bahnschrift SemiBold", 19f), Color.FromArgb(0, 185, 205), c4a.X + 188, c4a.Y + 54);
+            DrawSmoothText(g, string.Format(CultureInfo.InvariantCulture, "{0:0.0} GB", sensors.RamUsedGb), GetFont("Bahnschrift SemiBold", 39f), IceWhite, c4a.X + 188, c4a.Y + 76);
+            DrawSmoothText(g, "FREE", GetFont("Bahnschrift SemiBold", 19f), Color.FromArgb(0, 185, 205), c4a.X + 188, c4a.Y + 132);
+            DrawSmoothText(g, string.Format(CultureInfo.InvariantCulture, "{0:0.0} GB", freeGb), GetFont("Bahnschrift SemiBold", 39f), IceDim, c4a.X + 188, c4a.Y + 154);
 
-            DrawProgressBar(g, new Rectangle(c4a.X + 18, c4a.Bottom - 36, c4a.Width - 36, 20), sensors.RamPercent,
-                ringTrack, Color.FromArgb(0, 165, 195), cyan, 9);
+            DrawProgressBar(g, new Rectangle(c4a.X + 16, c4a.Bottom - 36, c4a.Width - 32, 22), sensors.RamPercent,
+                ringTrack, Color.FromArgb(0, 165, 195), cyan, 10);
 
             // CARD 4B: NETWORK + DISK I/O
-            Rectangle cNet = new Rectangle(1444, 286, 222, 160);
-            DrawHudCard(g, cNet, 14, cyan, 175);
-            DrawSmoothText(g, "NETWORK", GetFont("Bahnschrift SemiBold", 20f), cyan, cNet.X + 14, cNet.Y + 12);
+            Rectangle cNet = new Rectangle(1442, 286, 225, 162);
+            DrawHudCard(g, cNet, 14, cyan, 178);
+            DrawSmoothText(g, "NETWORK", GetFont("Bahnschrift SemiBold", 23f), cyan, cNet.X + 14, cNet.Y + 10);
             string dnStr = sensors.NetDownKbps >= 1024f
                 ? string.Format(CultureInfo.InvariantCulture, "\u2193 {0:0.0} M", sensors.NetDownKbps / 1024f)
                 : string.Format(CultureInfo.InvariantCulture, "\u2193 {0:0} K", sensors.NetDownKbps);
             string upStr = sensors.NetUpKbps >= 1024f
                 ? string.Format(CultureInfo.InvariantCulture, "\u2191 {0:0.0} M", sensors.NetUpKbps / 1024f)
                 : string.Format(CultureInfo.InvariantCulture, "\u2191 {0:0} K", sensors.NetUpKbps);
-            DrawSmoothText(g, dnStr, GetFont("Bahnschrift SemiBold", 32f), IceWhite, cNet.X + 14, cNet.Y + 50);
-            DrawSmoothText(g, upStr, GetFont("Bahnschrift SemiBold", 32f), IceDim, cNet.X + 14, cNet.Y + 102);
+            DrawSmoothText(g, dnStr, GetFont("Bahnschrift SemiBold", 36f), IceWhite, cNet.X + 14, cNet.Y + 48);
+            DrawSmoothText(g, upStr, GetFont("Bahnschrift SemiBold", 36f), IceDim, cNet.X + 14, cNet.Y + 102);
 
-            Rectangle cDisk = new Rectangle(1682, 286, 222, 160);
-            DrawHudCard(g, cDisk, 14, cyan, 175);
-            DrawSmoothText(g, "DISK I/O", GetFont("Bahnschrift SemiBold", 20f), cyan, cDisk.X + 14, cDisk.Y + 12);
+            Rectangle cDisk = new Rectangle(1681, 286, 225, 162);
+            DrawHudCard(g, cDisk, 14, cyan, 178);
+            DrawSmoothText(g, "DISK I/O", GetFont("Bahnschrift SemiBold", 23f), cyan, cDisk.X + 14, cDisk.Y + 10);
             DrawSmoothText(g, string.Format(CultureInfo.InvariantCulture, "R {0:0.0} M", sensors.DiskReadMbps),
-                GetFont("Bahnschrift SemiBold", 32f), IceWhite, cDisk.X + 14, cDisk.Y + 50);
+                GetFont("Bahnschrift SemiBold", 36f), IceWhite, cDisk.X + 14, cDisk.Y + 48);
             DrawSmoothText(g, string.Format(CultureInfo.InvariantCulture, "W {0:0.0} M", sensors.DiskWriteMbps),
-                GetFont("Bahnschrift SemiBold", 32f), IceDim, cDisk.X + 14, cDisk.Y + 102);
+                GetFont("Bahnschrift SemiBold", 36f), IceDim, cDisk.X + 14, cDisk.Y + 102);
         }
 
         static void DrawWideHardwareCard(Graphics g, Rectangle card, string title, string model,
@@ -4916,35 +4920,35 @@ namespace KuroHUD
             string barLabel, float thermalVal, string barValText, float hotThreshold,
             Color cyan, Color ringTrack, Color hotRed)
         {
-            DrawHudCard(g, card, 14, cyan, 175);
-            DrawSmoothText(g, title, GetFont("Bahnschrift SemiBold", 32f), cyan, card.X + 18, card.Y + 10);
-            DrawSmoothTextRight(g, Truncate(model, 14), GetFont("Bahnschrift SemiBold", 22f), IceDim, card.Right - 18, card.Y + 18);
+            DrawHudCard(g, card, 14, cyan, 178);
+            DrawSmoothText(g, title, GetFont("Bahnschrift SemiBold", 36f), cyan, card.X + 16, card.Y + 8);
+            DrawSmoothTextRight(g, Truncate(model, 13), GetFont("Bahnschrift SemiBold", 25f), IceDim, card.Right - 16, card.Y + 16);
 
             Color activeAccent = thermalVal >= hotThreshold ? hotRed : cyan;
-            Rectangle arcRect = new Rectangle(card.X + 16, card.Y + 72, 200, 200);
-            DrawArcGauge(g, arcRect, ringPct, activeAccent, ringTrack, 18f);
+            Rectangle arcRect = new Rectangle(card.X + 16, card.Y + 70, 210, 210);
+            DrawArcGauge(g, arcRect, ringPct, activeAccent, ringTrack, 20f);
 
-            Font centerFont = GetFont("Bahnschrift SemiBold", centerText.Length <= 4 ? 48f : 38f);
+            Font centerFont = GetFont("Bahnschrift SemiBold", centerText.Length <= 4 ? 54f : 42f);
             SizeF cSz = MeasureSmoothText(g, centerText, centerFont);
             DrawSmoothText(g, centerText, centerFont, IceWhite,
                 arcRect.X + arcRect.Width * 0.5f - cSz.Width * 0.5f,
                 arcRect.Y + arcRect.Height * 0.5f - cSz.Height * 0.5f + 2f);
 
-            int rx = card.X + 234;
+            int rx = card.X + 240;
             Color subLbl = Color.FromArgb(0, 185, 205);
-            DrawSmoothText(g, lbl1, GetFont("Bahnschrift SemiBold", 17f), subLbl, rx, card.Y + 62);
-            DrawSmoothText(g, val1, GetFont("Bahnschrift SemiBold", 38f), IceWhite, rx, card.Y + 82);
-            DrawSmoothText(g, lbl2, GetFont("Bahnschrift SemiBold", 17f), subLbl, rx, card.Y + 140);
-            DrawSmoothText(g, val2, GetFont("Bahnschrift SemiBold", 38f), IceWhite, rx, card.Y + 160);
-            DrawSmoothText(g, lbl3, GetFont("Bahnschrift SemiBold", 17f), subLbl, rx, card.Y + 218);
-            DrawSmoothText(g, val3, GetFont("Bahnschrift SemiBold", 30f), IceDim, rx, card.Y + 238);
+            DrawSmoothText(g, lbl1, GetFont("Bahnschrift SemiBold", 19f), subLbl, rx, card.Y + 60);
+            DrawSmoothText(g, val1, GetFont("Bahnschrift SemiBold", 43f), IceWhite, rx, card.Y + 80);
+            DrawSmoothText(g, lbl2, GetFont("Bahnschrift SemiBold", 19f), subLbl, rx, card.Y + 142);
+            DrawSmoothText(g, val2, GetFont("Bahnschrift SemiBold", 43f), IceWhite, rx, card.Y + 162);
+            DrawSmoothText(g, lbl3, GetFont("Bahnschrift SemiBold", 19f), subLbl, rx, card.Y + 224);
+            DrawSmoothText(g, val3, GetFont("Bahnschrift SemiBold", 33f), IceDim, rx, card.Y + 244);
 
-            DrawSmoothText(g, barLabel, GetFont("Bahnschrift SemiBold", 20f), cyan, card.X + 18, card.Y + 324);
-            DrawSmoothTextRight(g, barValText, GetFont("Bahnschrift SemiBold", 28f), IceWhite, card.Right - 18, card.Y + 318);
+            DrawSmoothText(g, barLabel, GetFont("Bahnschrift SemiBold", 23f), cyan, card.X + 16, card.Y + 324);
+            DrawSmoothTextRight(g, barValText, GetFont("Bahnschrift SemiBold", 32f), IceWhite, card.Right - 16, card.Y + 316);
 
             float thermalPct = Math.Max(0f, Math.Min(100f, ((thermalVal - 25f) / 70f) * 100f));
-            DrawProgressBar(g, new Rectangle(card.X + 18, card.Y + 366, card.Width - 36, 28), thermalPct,
-                ringTrack, Color.FromArgb(0, 165, 195), activeAccent, 12);
+            DrawProgressBar(g, new Rectangle(card.X + 16, card.Y + 368, card.Width - 32, 32), thermalPct,
+                ringTrack, Color.FromArgb(0, 165, 195), activeAccent, 13);
         }
 
         static void DrawArcGauge(Graphics g, Rectangle arcRect, float pct, Color accent, Color track, float thickness)
@@ -5043,26 +5047,26 @@ namespace KuroHUD
                 marqueeStart = DateTime.UtcNow;
             }
 
-            DrawSmoothText(g, media.IsPlaying ? "\u25cf  NOW PLAYING" : "\u25cb  PAUSED", GetFont("Bahnschrift SemiBold", 24f), cyan, tx, 40f);
-            DrawWideMusicText(g, title, 64f, FontStyle.Bold, IceWhite, tx, 88, maxTw);
-            DrawWideMusicText(g, artist, 40f, FontStyle.Bold, cyan, tx, 174, maxTw);
+            DrawSmoothText(g, media.IsPlaying ? "\u25cf  NOW PLAYING" : "\u25cb  PAUSED", GetFont("Bahnschrift SemiBold", 28f), cyan, tx, 34f);
+            DrawWideMusicText(g, title, 74f, FontStyle.Bold, IceWhite, tx, 82, maxTw);
+            DrawWideMusicText(g, artist, 46f, FontStyle.Bold, cyan, tx, 174, maxTw);
             if (!string.IsNullOrEmpty(album) && !string.Equals(album, title, StringComparison.OrdinalIgnoreCase))
-                DrawWideMusicText(g, album, 28f, FontStyle.Regular, IceDim, tx, 232, maxTw);
+                DrawWideMusicText(g, album, 30f, FontStyle.Regular, IceDim, tx, 236, maxTw);
 
-            int barY = 304, barH = 14;
+            int barY = 298, barH = 16;
             double prog = media.Duration.TotalSeconds > 0.5
                 ? Math.Max(0.0, Math.Min(1.0, media.Position.TotalSeconds / media.Duration.TotalSeconds))
                 : 0.0;
             DrawProgressBar(g, new Rectangle(tx, barY, maxTw, barH), (float)(prog * 100.0),
-                trackBg, Color.FromArgb(0, 180, 210), cyan, 7);
+                trackBg, Color.FromArgb(0, 180, 210), cyan, 8);
 
             int fillW = (int)Math.Round(maxTw * prog);
             int knobX = tx + fillW;
             int knobY = barY + barH / 2;
-            using (var glowBr = new SolidBrush(Color.FromArgb(85, cyan))) g.FillEllipse(glowBr, knobX - 16, knobY - 16, 32, 32);
-            using (var knobBr = new SolidBrush(IceWhite)) g.FillEllipse(knobBr, knobX - 9, knobY - 9, 18, 18);
+            using (var glowBr = new SolidBrush(Color.FromArgb(85, cyan))) g.FillEllipse(glowBr, knobX - 18, knobY - 18, 36, 36);
+            using (var knobBr = new SolidBrush(IceWhite)) g.FillEllipse(knobBr, knobX - 10, knobY - 10, 20, 20);
 
-            Font timeFont = GetFont("Bahnschrift SemiBold", 28f);
+            Font timeFont = GetFont("Bahnschrift SemiBold", 32f);
             DrawSmoothText(g, FormatTime(media.Position), timeFont, IceWhite, tx, barY + 24f);
             DrawSmoothTextRight(g, FormatTime(media.Duration), timeFont, IceWhite, tx + maxTw, barY + 24f);
 
@@ -5071,7 +5075,7 @@ namespace KuroHUD
                     sensors.CpuLoad, sensors.CpuTemp, sensors.GpuLoad, sensors.GpuTemp, sensors.RamUsedGb)
                 : string.Format(CultureInfo.InvariantCulture, "CPU {0:0}%   \u00b7   GPU {1:0}% {2:0}\u00b0C   \u00b7   RAM {3:0.0}/{4:0} GB",
                     sensors.CpuLoad, sensors.GpuLoad, sensors.GpuTemp, sensors.RamUsedGb, sensors.RamTotalGb);
-            DrawSmoothText(g, statsLine, GetFont("Bahnschrift SemiBold", 22f), IceDim, tx, 386f);
+            DrawSmoothText(g, statsLine, GetFont("Bahnschrift SemiBold", 25f), IceDim, tx, 384f);
 
             // 3. Right Live 25 FPS CAVA Music Visualizer (42 bold bars + floating #E6FFFF peak caps)
             Rectangle specCard = new Rectangle(1284, 34, 606, 394);
@@ -5142,11 +5146,11 @@ namespace KuroHUD
             DrawHudCard(g, heroCard, 14, cyan, 175);
 
             string title = string.IsNullOrEmpty(sensors.GameTitle) ? "ACTIVE GAME" : sensors.GameTitle;
-            DrawSmoothText(g, "\u25cf  " + Truncate(title, 24), GetFont("Bahnschrift SemiBold", 32f), cyan, heroCard.X + 22, heroCard.Y + 14);
+            DrawSmoothText(g, "\u25cf  " + Truncate(title, 22), GetFont("Bahnschrift SemiBold", 36f), cyan, heroCard.X + 22, heroCard.Y + 12);
             TimeSpan elapsed = DateTime.UtcNow - sensors.GameStartTime;
             if (elapsed.TotalSeconds < 0) elapsed = TimeSpan.Zero;
             string dur = string.Format("{0:00}:{1:00}:{2:00}", (int)elapsed.TotalHours, elapsed.Minutes, elapsed.Seconds);
-            DrawSmoothTextRight(g, dur, GetFont("Bahnschrift SemiBold", 26f), IceDim, heroCard.Right - 22, heroCard.Y + 18);
+            DrawSmoothTextRight(g, dur, GetFont("Bahnschrift SemiBold", 30f), IceDim, heroCard.Right - 22, heroCard.Y + 16);
 
             bool hasFps = sensors.GameFps > 0f;
             int fpsVal = (int)Math.Round(sensors.GameFps);
@@ -5155,11 +5159,11 @@ namespace KuroHUD
                 : string.Format(CultureInfo.InvariantCulture, "{0:0}%", sensors.GpuLoad);
             string heroUnit = hasFps ? "FPS" : "GPU LOAD";
 
-            Font giantFont = GetFont("Bahnschrift SemiBold", 102f);
-            DrawSmoothText(g, heroNum, giantFont, Color.FromArgb(55, cyan), heroCard.X + 26, heroCard.Y + 58);
-            DrawSmoothText(g, heroNum, giantFont, IceWhite, heroCard.X + 24, heroCard.Y + 56);
+            Font giantFont = GetFont("Bahnschrift SemiBold", 112f);
+            DrawSmoothText(g, heroNum, giantFont, Color.FromArgb(55, cyan), heroCard.X + 26, heroCard.Y + 54);
+            DrawSmoothText(g, heroNum, giantFont, IceWhite, heroCard.X + 24, heroCard.Y + 52);
             SizeF heroSz = MeasureSmoothText(g, heroNum, giantFont);
-            DrawSmoothText(g, heroUnit, GetFont("Bahnschrift SemiBold", 32f), cyan, heroCard.X + 34 + heroSz.Width, heroCard.Y + 120);
+            DrawSmoothText(g, heroUnit, GetFont("Bahnschrift SemiBold", 36f), cyan, heroCard.X + 34 + heroSz.Width, heroCard.Y + 122);
 
             // Right side of top hero: AVG / MIN / MAX
             int minV = 9999, maxV = 0, sumV = 0, cntV = 0;
@@ -5170,16 +5174,16 @@ namespace KuroHUD
                 if (iv > 0) { if (iv < minV) minV = iv; if (iv > maxV) maxV = iv; sumV += iv; cntV++; }
             }
             int avgV = cntV > 0 ? sumV / cntV : 0;
-            int statX = heroCard.Right - 390;
-            DrawSmoothText(g, "AVG", GetFont("Bahnschrift SemiBold", 20f), cyanDim, statX, heroCard.Y + 68);
-            DrawSmoothText(g, cntV > 0 ? avgV.ToString() : "--", GetFont("Bahnschrift SemiBold", 46f), IceWhite, statX, heroCard.Y + 94);
-            DrawSmoothText(g, "MIN", GetFont("Bahnschrift SemiBold", 20f), cyanDim, statX + 128, heroCard.Y + 68);
-            DrawSmoothText(g, cntV > 0 ? minV.ToString() : "--", GetFont("Bahnschrift SemiBold", 46f), IceWhite, statX + 128, heroCard.Y + 94);
-            DrawSmoothText(g, "MAX", GetFont("Bahnschrift SemiBold", 20f), cyanDim, statX + 256, heroCard.Y + 68);
-            DrawSmoothText(g, cntV > 0 ? maxV.ToString() : "--", GetFont("Bahnschrift SemiBold", 46f), IceWhite, statX + 256, heroCard.Y + 94);
+            int statX = heroCard.Right - 410;
+            DrawSmoothText(g, "AVG", GetFont("Bahnschrift SemiBold", 22f), cyanDim, statX, heroCard.Y + 64);
+            DrawSmoothText(g, cntV > 0 ? avgV.ToString() : "--", GetFont("Bahnschrift SemiBold", 52f), IceWhite, statX, heroCard.Y + 92);
+            DrawSmoothText(g, "MIN", GetFont("Bahnschrift SemiBold", 22f), cyanDim, statX + 135, heroCard.Y + 64);
+            DrawSmoothText(g, cntV > 0 ? minV.ToString() : "--", GetFont("Bahnschrift SemiBold", 52f), IceWhite, statX + 135, heroCard.Y + 92);
+            DrawSmoothText(g, "MAX", GetFont("Bahnschrift SemiBold", 22f), cyanDim, statX + 270, heroCard.Y + 64);
+            DrawSmoothText(g, cntV > 0 ? maxV.ToString() : "--", GetFont("Bahnschrift SemiBold", 52f), IceWhite, statX + 270, heroCard.Y + 92);
 
             // Live 60s Telemetry Graph
-            int gx = heroCard.X + 24, gy = heroCard.Y + 196, gw = heroCard.Width - 48, gh = 194;
+            int gx = heroCard.X + 24, gy = heroCard.Y + 202, gw = heroCard.Width - 48, gh = 186;
             using (var gridPen = new Pen(Color.FromArgb(45, cyan), 1.2f))
             {
                 for (int r = 0; r <= 4; r++)
@@ -5191,7 +5195,7 @@ namespace KuroHUD
             float graphMax = hasFps ? Math.Max(144f, maxV * 1.15f) : 100f;
             DrawSparklineRange(g, gx, gy, gw, gh, hist, 0f, graphMax, cyan, 75);
             DrawSmoothText(g, hasFps ? "LIVE FPS HISTORY (60S)" : "LIVE GPU UTILIZATION HISTORY (60S)",
-                GetFont("Bahnschrift SemiBold", 17f), cyanDim, gx + 4, gy + gh + 6);
+                GetFont("Bahnschrift SemiBold", 19f), cyanDim, gx + 4, gy + gh + 6);
 
             // RIGHT STACK: 3 WIDE HARDWARE TELEMETRY CARDS
             int rx = 1056, rw = 848;
@@ -5216,12 +5220,12 @@ namespace KuroHUD
 
         static void DrawWideTelemetryCard(Graphics g, Rectangle rect, string label, string pctText, float pctVal, string detail, Color cyan, Color barTrack)
         {
-            DrawHudCard(g, rect, 14, cyan, 175);
-            DrawSmoothText(g, label, GetFont("Bahnschrift SemiBold", 30f), cyan, rect.X + 20, rect.Y + 10);
-            DrawSmoothTextRight(g, pctText, GetFont("Bahnschrift SemiBold", 46f), IceWhite, rect.Right - 20, rect.Y + 4);
-            DrawSmoothText(g, detail, GetFont("Bahnschrift SemiBold", 26f), IceDim, rect.X + 20, rect.Y + 56);
-            DrawProgressBar(g, new Rectangle(rect.X + 20, rect.Bottom - 34, rect.Width - 40, 22), pctVal,
-                barTrack, Color.FromArgb(0, 165, 195), cyan, 9);
+            DrawHudCard(g, rect, 14, cyan, 178);
+            DrawSmoothText(g, label, GetFont("Bahnschrift SemiBold", 34f), cyan, rect.X + 20, rect.Y + 6);
+            DrawSmoothTextRight(g, pctText, GetFont("Bahnschrift SemiBold", 52f), IceWhite, rect.Right - 20, rect.Y + 2);
+            DrawSmoothText(g, detail, GetFont("Bahnschrift SemiBold", 29f), IceDim, rect.X + 20, rect.Y + 54);
+            DrawProgressBar(g, new Rectangle(rect.X + 20, rect.Bottom - 36, rect.Width - 40, 24), pctVal,
+                barTrack, Color.FromArgb(0, 165, 195), cyan, 10);
         }
 
         static void DrawOuterFrame(Graphics g, int w, int h, Color cyan)
